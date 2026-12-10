@@ -29,6 +29,15 @@ def change_messages(result, account_type):
     return messages
 
 
+def scan_messages(result, account_type):
+    if result["ok"]:
+        return change_messages(result, account_type)
+    account = result.get("label") or result["email"]
+    error = (result.get("error") or "未返回错误详情").splitlines()[0]
+    error = re.sub(r"https?://\S+", "[网址]", error, flags=re.IGNORECASE)[:300]
+    return [f"Azure 软件目录扫描失败\n{account} · {account_type}\n原因：{error}"]
+
+
 def send_message(token, chat_id, text):
     if not TOKEN.fullmatch(token) or not CHAT.fullmatch(chat_id):
         raise ValueError("Telegram 配置格式无效")

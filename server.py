@@ -227,22 +227,30 @@ class MonitorService:
                 continue
 
             by_email = {account["email"]: account for account in accounts}
+            completed = set()
 
             def on_result(result):
                 self.record_status(result["email"], result["ok"], result["error"])
                 account = by_email[result["email"]]
+                completed.add(result["email"])
                 try:
-                    self.enqueue(telegram.change_messages(result, TYPES[account["type"]]))
+                    self.enqueue(telegram.scan_messages(result, TYPES[account["type"]]))
                 except OSError:
                     LOG.exception("无法保存 Telegram 待发送消息")
 
             try:
                 results = asyncio.run(monitor.run_round(options, None, accounts=accounts, on_result=on_result))
-                monitor.write_report(results)
             except Exception as error:
                 LOG.error("扫描失败（%s）", type(error).__name__)
                 for account in accounts:
-                    self.record_status(account["email"], False, f"扫描失败（{type(error).__name__}）")
+                    if account["email"] not in completed:
+                        on_result({"email": account["email"], "label": account.get("label"), "ok": False,
+                                   "error": f"扫描流程异常（{type(error).__name__}）"})
+            else:
+                try:
+                    monitor.write_report(results)
+                except Exception:
+                    LOG.exception("无法写入本轮扫描报告")
             finally:
                 with self.lock:
                     self.last_finished = time.monotonic()

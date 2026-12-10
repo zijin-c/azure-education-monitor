@@ -132,6 +132,42 @@ class PublicCatalogTest(unittest.TestCase):
 
 
 class TelegramChangeTest(unittest.TestCase):
+    def test_scan_failure_includes_the_reason_without_the_request_url(self):
+        result = {"label": "Fixture", "email": "fixture@example.com", "ok": False,
+                  "error": "软件目录未加载 https://example.com/redirect?state=private\nprivate debug detail"}
+        message, = telegram.scan_messages(result, "带单组件")
+        self.assertIn("扫描失败", message)
+        self.assertIn("Fixture · 带单组件", message)
+        self.assertIn("软件目录未加载", message)
+        self.assertNotIn("private", message)
+
+    def test_round_error_alerts_only_accounts_without_a_scan_result(self):
+        first, second = "first@example.com", "second@example.com"
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+            service = server.MonitorService(directory)
+            service.save_settings(accounts={address: {"email": address, "type": "server-only", "enabled": True}
+                                            for address in (first, second)}, telegram_token="fixture", telegram_chat="42")
+
+            async def partial_round(_, notifier, *, accounts, on_result):
+                on_result({"email": first, "label": "", "ok": True, "error": "", "diff": {}})
+                raise RuntimeError("private detail")
+
+            with patch.object(server.mcfg, "STATE_DIR", directory / "state"):
+                for address in (first, second):
+                    server.write_json(snapshot_store.state_path(address), {})
+                with patch.object(monitor, "run_round", side_effect=partial_round), \
+                        patch.object(service.wake_scan, "wait", side_effect=StopIteration):
+                    with self.assertRaises(StopIteration):
+                        service.scan_forever()
+
+            self.assertTrue(service.status[first]["ok"])
+            self.assertFalse(service.status[second]["ok"])
+            message_file, = (directory / "outbox").glob("*.json")
+            message = server.read_json(message_file, {})["text"]
+            self.assertIn(second, message)
+            self.assertNotIn(first, message)
+
     def test_same_total_replacement_queues_and_dispatches(self):
         previous = {"products": [{"name": "Old product"}]}
         current = {"products": [{"name": "New product"}]}
