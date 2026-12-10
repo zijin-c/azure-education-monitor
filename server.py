@@ -56,8 +56,10 @@ class MonitorService:
         self.wake_notifications = Event()
         self.requested = False
         self.running = False
+        self.scanning = set()
+        self.sign_ins = {}
         self.last_finished = 0.0
-        self.status = {}
+        self.status = read_json(directory / "status.json", {})
         self.settings = read_json(directory / "settings.json", {
             "interval_minutes": 30, "accounts": {}, "telegram_token": "", "telegram_chat": "",
         })
@@ -67,6 +69,64 @@ class MonitorService:
         write_json(self.directory / "settings.json", settings)
         self.settings = settings
         self.wake_scan.set()
+
+    def record_status(self, email, ok, error):
+        with self.lock:
+            self.status[email] = {"ok": ok, "error": error, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            try:
+                write_json(self.directory / "status.json", self.status)
+            except OSError:
+                LOG.warning("无法保存扫描状态")
+
+    def start_sign_in(self, email, password):
+        job = self.sign_ins.get(email)
+        if job and job["stage"] in {"starting", "verification", "code"}:
+            return False
+        self.sign_ins[email] = {"stage": "starting", "code": None, "number": None,
+                                "can_choose": False, "choose_code": False}
+        Thread(target=self.complete_sign_in, args=(email, password), daemon=True,
+               name="azure-first-login").start()
+        return True
+
+    def complete_sign_in(self, email, password):
+        def stage(value, number=None, can_choose=False):
+            with self.lock:
+                self.sign_ins[email].update(stage=value, number=number, can_choose=can_choose)
+
+        def take_code():
+            with self.lock:
+                job = self.sign_ins[email]
+                code, job["code"] = job["code"], None
+                return code
+
+        def wants_code():
+            with self.lock:
+                job = self.sign_ins[email]
+                choice, job["choose_code"] = job["choose_code"], False
+                return choice
+
+        try:
+            from config import AZURE_EDU_SOFTWARE_URL
+            from modules.azure_enrollment import sign_in
+
+            state = asyncio.run(sign_in(AZURE_EDU_SOFTWARE_URL, email, password, stage, take_code, wants_code))
+            while True:
+                with self.lock:
+                    if email not in self.scanning:
+                        write_json(snapshot_store.state_path(email), state)
+                        job = self.sign_ins[email]
+                        job.update(stage="ready", code=None, number=None, can_choose=False, choose_code=False)
+                        self.status.pop(email, None)
+                        write_json(self.directory / "status.json", self.status)
+                        if self.settings["accounts"][email]["enabled"]:
+                            self.requested = True
+                        self.wake_scan.set()
+                        break
+                time.sleep(0.25)
+        except Exception as error:
+            LOG.warning("Azure 首次登录未完成（%s）", type(error).__name__)
+            with self.lock:
+                self.sign_ins[email].update(stage="failed", code=None, number=None, can_choose=False, choose_code=False)
 
     def enqueue(self, messages):
         with self.lock:
@@ -99,16 +159,19 @@ class MonitorService:
     def scan_forever(self):
         options = SimpleNamespace(cdp=None, headless=True, slow_mo=0, keep_open=False, proxy=None,
                                   ready_timeout=90, dump_dom=False, account_timeout=180,
-                                  no_notify=True, notify_first_run=False, verbose_table=False)
+                                  no_notify=True, notify_first_run=False, verbose_table=False, isolate_browser=True)
         while True:
             self.wake_scan.clear()
             with self.lock:
-                accounts = [account for account in self.settings["accounts"].values() if account["enabled"]]
+                accounts = [account for account in self.settings["accounts"].values()
+                            if account["enabled"] and snapshot_store.state_path(account["email"]).is_file()
+                            and self.sign_ins.get(account["email"], {}).get("stage") not in {"starting", "verification", "code"}]
                 remaining = self.last_finished + self.settings["interval_minutes"] * 60 - time.monotonic()
                 due = bool(accounts) and (not self.last_finished or self.requested or remaining <= 0)
                 if due:
                     self.running = True
                     self.requested = False
+                    self.scanning = {account["email"] for account in accounts}
             if not due:
                 self.wake_scan.wait(max(0, remaining) if accounts else None)
                 continue
@@ -116,8 +179,7 @@ class MonitorService:
             by_email = {account["email"]: account for account in accounts}
 
             def on_result(result):
-                with self.lock:
-                    self.status[result["email"]] = {"ok": result["ok"], "error": result["error"]}
+                self.record_status(result["email"], result["ok"], result["error"])
                 account = by_email[result["email"]]
                 try:
                     self.enqueue(telegram.change_messages(result, TYPES[account["type"]]))
@@ -129,20 +191,69 @@ class MonitorService:
                 monitor.write_report(results)
             except Exception as error:
                 LOG.error("扫描失败（%s）", type(error).__name__)
-                with self.lock:
-                    for account in accounts:
-                        self.status[account["email"]] = {"ok": False, "error": f"扫描失败（{type(error).__name__}）"}
+                for account in accounts:
+                    self.record_status(account["email"], False, f"扫描失败（{type(error).__name__}）")
             finally:
                 with self.lock:
                     self.last_finished = time.monotonic()
                     self.running = False
+                    self.scanning.clear()
 
 
-def create_app(directory, *, background=False):
+def protect_response(response):
+    response.headers.update({"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                             "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"})
+    return response
+
+
+def create_public_app(service):
+    app = Flask(__name__, static_folder=None)
+    app.after_request(protect_response)
+
+    @app.get("/style.css")
+    def style():
+        return send_from_directory(Path(app.root_path) / "templates", "admin.css")
+
+    @app.get("/")
+    def index():
+        with service.lock:
+            settings = service.settings
+            status = dict(service.status)
+            stages = {email: job["stage"] for email, job in service.sign_ins.items()}
+            running = service.running
+        groups = {group: [] for group in TYPES}
+        for account in settings["accounts"].values():
+            email = account["email"]
+            latest = snapshot_store.load_latest(email) or {}
+            attempt = status.get(email, {})
+            has_session = snapshot_store.state_path(email).is_file()
+            if not account["enabled"]:
+                state = "已停用"
+            elif stages.get(email) in {"starting", "verification", "code"}:
+                state = "正在登录"
+            elif attempt.get("ok") is False or (not has_session and stages.get(email) == "failed"):
+                state = "需要管理员处理"
+            elif not has_session:
+                state = "等待首次登录"
+            elif latest:
+                state = "正常"
+            else:
+                state = "等待首次扫描"
+            group = groups[account["type"]]
+            group.append({"number": len(group) + 1, "state": state,
+                          "total": latest.get("summary", {}).get("total"), "captured": latest.get("captured_at"),
+                          "checked": attempt.get("at")})
+        return render_template("status.html", groups=groups, types=TYPES, running=running,
+                               interval=settings["interval_minutes"])
+
+    return app
+
+
+def create_app(directory, *, background=False, service=None):
     credentials = read_json(directory / "admin.json", None)
     if not credentials:
         raise SystemExit("请先运行 python server.py --init-admin 设置管理员")
-    service = MonitorService(directory)
+    service = service if service is not None else MonitorService(directory)
     app = Flask(__name__, static_folder=None)
     app.config.update(SECRET_KEY=credentials["secret"], SESSION_COOKIE_HTTPONLY=True,
                       SESSION_COOKIE_SAMESITE="Strict", SESSION_COOKIE_SECURE=os.getenv("ADMIN_HTTPS") == "1",
@@ -162,11 +273,7 @@ def create_app(directory, *, background=False):
                 abort(403)
         return None
 
-    @app.after_request
-    def protect(response):
-        response.headers.update({"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-                                 "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"})
-        return response
+    app.after_request(protect_response)
 
     @app.context_processor
     def csrf_context():
@@ -216,12 +323,14 @@ def create_app(directory, *, background=False):
         with service.lock:
             settings = service.settings
             status = dict(service.status)
+            stages = {email: job["stage"] for email, job in service.sign_ins.items()}
             running = service.running
         accounts = []
         for account in settings["accounts"].values():
             email = account["email"]
             accounts.append({**account, "snapshot": snapshot_store.load_latest(email),
-                             "has_session": snapshot_store.state_path(email).is_file(), "status": status.get(email)})
+                             "has_session": snapshot_store.state_path(email).is_file(), "status": status.get(email),
+                             "login_stage": stages.get(email)})
         return render_template("index.html", accounts=accounts, types=TYPES, running=running,
                                interval=settings["interval_minutes"], telegram_chat=settings["telegram_chat"],
                                telegram_set=bool(settings["telegram_token"]))
@@ -248,7 +357,8 @@ def create_app(directory, *, background=False):
         email = request.form.get("email", "").strip().lower()
         label = request.form.get("label", "").strip()
         kind = request.form.get("type")
-        if not EMAIL.fullmatch(email) or kind not in TYPES or len(label) > 80:
+        password = request.form.get("azure_password", "")
+        if not EMAIL.fullmatch(email) or kind not in TYPES or len(label) > 80 or len(password) > 256:
             abort(400)
         upload = request.files.get("storage_state")
         state = None
@@ -268,25 +378,57 @@ def create_app(directory, *, background=False):
                    for other in service.settings["accounts"]):
                 flash("该邮箱与现有账号的会话文件名冲突。")
                 return redirect(url_for("index"))
-            if state and service.running:
+            if state and email in service.scanning:
                 flash("当前扫描正在使用登录会话。请等本轮结束后重新导入。")
                 return redirect(url_for("index"))
             if state:
+                if service.sign_ins.get(email, {}).get("stage") in {"starting", "verification", "code"}:
+                    flash("这个账号正在登录，请等登录结束后再导入会话。")
+                    return redirect(url_for("azure_login"))
                 write_json(snapshot_store.state_path(email), state)
+                service.sign_ins.pop(email, None)
+                service.status.pop(email, None)
+                write_json(service.directory / "status.json", service.status)
             entry = {"email": email, "label": label, "type": kind, "enabled": "enabled" in request.form}
             service.save_settings(accounts={**service.settings["accounts"], email: entry})
             if entry["enabled"] and state:
                 service.requested = True
+            if password and not state:
+                started = service.start_sign_in(email, password)
+                if not started:
+                    flash("这个账号的登录已在进行中。")
+                return redirect(url_for("azure_login"))
         flash("账号已保存。")
         return redirect(url_for("index"))
+
+    @app.route("/azure-login", methods=["GET", "POST"])
+    def azure_login():
+        if request.method == "POST":
+            email = request.form.get("email", "")
+            code = request.form.get("code", "").strip()
+            with service.lock:
+                job = service.sign_ins.get(email)
+                if job and job["stage"] == "verification" and job["can_choose"] and request.form.get("action") == "choose-code":
+                    job["choose_code"] = True
+                elif job and job["stage"] == "code" and re.fullmatch(r"[0-9]{6,8}", code):
+                    job["code"] = code
+                else:
+                    abort(400)
+            return redirect(url_for("azure_login"))
+        with service.lock:
+            stages = {email: job["stage"] for email, job in service.sign_ins.items()}
+            numbers = {email: job.get("number") for email, job in service.sign_ins.items()}
+            choices = {email: job["can_choose"] for email, job in service.sign_ins.items()}
+        return render_template("azure-login.html", stages=stages, numbers=numbers, choices=choices)
 
     @app.post("/scan")
     def scan():
         with service.lock:
             if service.running:
                 flash("已有一轮扫描在运行。")
-            elif not any(account["enabled"] for account in service.settings["accounts"].values()):
-                flash("请先添加并启用一个账号。")
+            elif not any(account["enabled"] and snapshot_store.state_path(account["email"]).is_file()
+                         for account in service.settings["accounts"].values()):
+                flash("请先启用一个已登录 Azure 的账号。")
             else:
                 service.requested = True
                 service.wake_scan.set()
@@ -313,8 +455,13 @@ def main():
                                                "secret": secrets.token_urlsafe(48)})
         return
     logging.basicConfig(level=logging.INFO)
-    serve(create_app(directory, background=True), host=os.getenv("ADMIN_HOST", "127.0.0.1"), port=8080,
-          max_request_body_size=2 * 1024 * 1024)
+    service = MonitorService(directory)
+    admin = create_app(directory, background=True, service=service)
+    public = create_public_app(service)
+    Thread(target=serve, kwargs={"app": public, "host": os.getenv("STATUS_HOST", "127.0.0.1"),
+                                 "port": 8081, "max_request_body_size": 1024}, daemon=True,
+           name="public-status").start()
+    serve(admin, host=os.getenv("ADMIN_HOST", "127.0.0.1"), port=8080, max_request_body_size=2 * 1024 * 1024)
 
 
 if __name__ == "__main__":

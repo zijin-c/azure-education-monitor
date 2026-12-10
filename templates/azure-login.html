@@ -1,0 +1,41 @@
+{% extends 'base.html' %}
+{% block title %}Azure 登录进度{% endblock %}
+{% block head %}
+  {% if 'code' not in stages.values() and ('starting' in stages.values() or 'verification' in stages.values()) %}
+  <meta http-equiv="refresh" content="3">
+  {% endif %}
+{% endblock %}
+{% block body %}
+<header><div class="topbar"><a href="{{ url_for('index') }}">返回管理员后台</a></div></header>
+<main class="dashboard">
+  {% for msg in get_flashed_messages() %}<p class="notice" role="status">{{ msg }}</p>{% endfor %}
+  <section class="panel">
+    <h1>Azure 登录进度</h1>
+    {% for email, stage in stages.items() %}
+    <article class="account">
+      <strong>{{ email }}</strong>
+      {% if stage == 'starting' %}<p>服务器正在打开微软登录页。</p>
+      {% elif stage == 'verification' %}<p>正在等待微软验证。如果手机收到登录确认，请在 Microsoft Authenticator 中处理。</p>
+      {% if numbers[email] %}<p>微软要求匹配的数字为 <strong>{{ numbers[email] }}</strong>。</p>{% endif %}
+      {% if choices[email] %}
+      <form class="test-form" method="post" action="{{ url_for('azure_login') }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="email" value="{{ email }}">
+        <button name="action" value="choose-code">改用验证码</button>
+      </form>
+      {% endif %}
+      {% elif stage == 'code' %}
+      <form class="form-grid" method="post" action="{{ url_for('azure_login') }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="email" value="{{ email }}">
+        <label>Microsoft 一次性验证码<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,8}" maxlength="8" required></label>
+        <div class="align-end"><button>提交验证码</button></div>
+      </form>
+      {% elif stage == 'ready' %}<p>登录成功。已保存这个账号的独立会话，启用的账号会自动开始扫描。</p>
+      {% elif stage == 'failed' %}<p class="error">登录未完成。请核对密码及微软验证要求，再到后台重试，或导入已有会话。</p>
+      {% endif %}
+    </article>
+    {% else %}<p class="muted">暂无登录任务</p>{% endfor %}
+  </section>
+</main>
+{% endblock %}

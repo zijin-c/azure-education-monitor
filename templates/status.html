@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block title %}监测状态 · Azure 软件目录{% endblock %}
+{% block body %}
+<header><div class="topbar"><strong>Azure 软件目录</strong></div></header>
+<main class="dashboard">
+  <section class="overview"><div><h1>监测状态</h1><p class="muted">每 {{ interval }} 分钟扫描 · {{ '正在扫描' if running else '等待下一轮' }}</p></div></section>
+  {% for key, records in groups.items() %}
+  <section class="panel group">
+    <h2>{{ types[key] }}</h2>
+    {% for record in records %}
+    <article class="account">
+      <div class="account-title">
+        <div><strong>账号 {{ '%02d'|format(record.number) }}</strong><small>{{ record.state }}</small></div>
+        <div>{% if record.total is not none %}<strong>{{ record.total }} 项</strong>{% else %}<span class="muted">暂无产品记录</span>{% endif %}
+        {% if record.captured %}<small>上次成功 {{ record.captured }}</small>{% endif %}</div>
+      </div>
+      {% if record.checked %}<small>最近检查 {{ record.checked }}</small>{% endif %}
+    </article>
+    {% else %}<p class="muted empty">暂无账号</p>{% endfor %}
+  </section>
+  {% endfor %}
+</main>
+{% endblock %}

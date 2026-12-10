@@ -42,13 +42,14 @@ mkdir -p runtime/data runtime/results
 if [[ ! -f .env ]]; then
     printf 'MONITOR_UID=%s\nMONITOR_GID=%s\n' "$(id -u)" "$(id -g)" > .env
 fi
-if [[ -z ${ADMIN_PORT:-} ]]; then
-    unset ADMIN_PORT
-fi
-if [[ ! -v ADMIN_PORT ]] && ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?ADMIN_PORT[[:space:]]*=[[:space:]]*[^[:space:]#]' .env; then
-    port=
+ensure_port() {
+    local name=$1 excluded=${2:-} port= candidate attempt
+    if [[ -z ${!name:-} ]]; then unset "$name"; fi
+    grep -Eq "^[[:space:]]*(export[[:space:]]+)?$name[[:space:]]*=[[:space:]]*[^[:space:]#]" .env && return 0
+    [[ -v $name ]] && return 0
     for ((attempt = 0; attempt < 30; attempt++)); do
         candidate=$((20000 + RANDOM))
+        [[ $candidate != "$excluded" ]] || continue
         if command -v ss >/dev/null; then
             [[ -z $(ss -H -ltn "sport = :$candidate") ]] || continue
         elif (exec 3<>"/dev/tcp/127.0.0.1/$candidate") 2>/dev/null; then
@@ -58,11 +59,14 @@ if [[ ! -v ADMIN_PORT ]] && ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?ADMIN_
         break
     done
     if [[ -z $port ]]; then
-        printf '未找到空闲的后台端口。请在 .env 中指定 ADMIN_PORT。\n' >&2
+        printf '未找到空闲端口。请在 .env 中指定 %s。\n' "$name" >&2
         exit 1
     fi
-    printf '\nADMIN_PORT=%s\n' "$port" >> .env
-fi
+    printf '\n%s=%s\n' "$name" "$port" >> .env
+}
+ensure_port ADMIN_PORT
+admin_port=${ADMIN_PORT:-$(awk -F= '/^[[:space:]]*(export[[:space:]]+)?ADMIN_PORT[[:space:]]*=/{if (match($2, /[0-9]+/)) value=substr($2, RSTART, RLENGTH)} END{print value}' .env)}
+ensure_port STATUS_PORT "$admin_port"
 "${compose[@]}" build
 if [[ ! -f runtime/data/server/admin.json ]]; then
     "${compose[@]}" run --rm monitor python server.py --init-admin
@@ -70,5 +74,7 @@ fi
 "${compose[@]}" up -d
 "${compose[@]}" ps
 address=$("${compose[@]}" port monitor 8080)
+status_address=$("${compose[@]}" port monitor 8081)
+printf '免登录状态页：http://服务器地址:%s/\n' "${status_address##*:}"
 printf '管理员后台监听 %s，请通过 SSH 端口转发打开。\n' "$address"
 printf '在本机运行：ssh -N -L 8080:%s 用户名@服务器地址\n' "$address"

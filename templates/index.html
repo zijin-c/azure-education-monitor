@@ -5,7 +5,8 @@
   <label>Azure 账号邮箱<input required type="email" name="email" value="{{ account.email if account else '' }}" {{ 'readonly' if account else '' }}></label>
   <label>显示名称<input name="label" maxlength="80" value="{{ account.label if account else '' }}"></label>
   <label>账号类型<select name="type">{% for key, name in types.items() %}<option value="{{ key }}" {{ 'selected' if account and account.type == key else '' }}>{{ name }}</option>{% endfor %}</select></label>
-  <label>导入 Azure 会话<input name="storage_state" type="file" accept=".json,application/json"></label>
+  <label>Azure 密码（用于首次登录或重新登录）<input name="azure_password" type="password" autocomplete="new-password" maxlength="256"></label>
+  <label>或导入已有 Azure 会话<input name="storage_state" type="file" accept=".json,application/json"></label>
   <label class="checkbox"><input name="enabled" type="checkbox" {{ 'checked' if not account or account.enabled else '' }}> 启用扫描</label>
   <div><button type="submit">保存账号</button></div>
 </form>
@@ -29,7 +30,8 @@
         <div><strong>{{ account.label or account.email }}</strong>{% if account.label %}<small>{{ account.email }}</small>{% endif %}</div>
         <div>{% if account.snapshot %}<strong>{{ account.snapshot.summary.total }} 项</strong><small>{{ account.snapshot.captured_at }}</small>{% else %}<span class="muted">暂无快照</span>{% endif %}</div>
       </div>
-      <small class="muted">{{ '已启用' if account.enabled else '已停用' }} · {{ '已导入会话' if account.has_session else '待导入会话' }}</small>
+      <small class="muted">前台账号 {{ '%02d'|format(loop.index) }} · {{ '已启用' if account.enabled else '已停用' }} · {{ '已有会话' if account.has_session else '等待首次登录' }}</small>
+      {% if account.login_stage %}<p><a href="{{ url_for('azure_login') }}">查看首次登录进度</a></p>{% endif %}
       {% if account.status and not account.status.ok %}<p class="error" role="status">{{ account.status.error }}</p>{% endif %}
       {% if account.snapshot %}<details><summary>查看产品名称</summary><ul class="products">{% for item in account.snapshot.products %}<li>{{ item.name }}</li>{% endfor %}</ul></details>{% endif %}
       <details><summary>编辑账号或更新会话</summary>{{ account_form(account) }}</details>
@@ -37,7 +39,7 @@
     {% else %}<p class="muted empty">暂无账号</p>{% endfor %}
   </section>
   {% endfor %}
-  <section class="panel"><h2>添加账号</h2>{{ account_form() }}</section>
+  <section class="panel"><h2>添加账号</h2><p class="muted">填写 Azure 密码后，保存会开始登录。</p>{{ account_form() }}</section>
   <section class="panel"><h2>扫描与通知</h2>
     <form method="post" action="{{ url_for('settings') }}" class="form-grid">
       <input type="hidden" name="csrf" value="{{ csrf }}">

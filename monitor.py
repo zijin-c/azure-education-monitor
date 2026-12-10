@@ -325,7 +325,7 @@ async def run_round(args, notifier, *, accounts=None, on_result=None) -> list[di
                 try:
                     if cdp_browser is not None:
                         browser = cdp_browser
-                    elif account.get("proxy") and account["proxy"] != (args.proxy or ""):
+                    elif getattr(args, "isolate_browser", False) or (account.get("proxy") and account["proxy"] != (args.proxy or "")):
                         browser, proxy = await _launch_browser(pw, args, account["proxy"])
                         own_browser = browser
                         _say(f"  🌐 该账号独立代理: {(proxy or {}).get('server', account['proxy'])}")
