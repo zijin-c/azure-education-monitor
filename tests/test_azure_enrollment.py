@@ -33,8 +33,11 @@ class AzureEnrollmentTest(unittest.IsolatedAsyncioTestCase):
                         '<input name="loginfmt" aria-hidden="true" tabindex="-1">'
                         '<input type="password" name="passwd"><button type="submit">Sign in</button></form>',
                     ("login.microsoftonline.com", "/fixture-code"):
-                        '<form action="/kmsi">'
+                        '<form action="/optional-proof">'
                         '<input name="otc" autocomplete="one-time-code"><button type="submit">Verify</button></form>',
+                    ("login.microsoftonline.com", "/optional-proof"):
+                        "<h1>Let's keep your account secure</h1>"
+                        '<a href="/kmsi?optional=not-now">Not now</a>',
                     ("login.microsoftonline.com", "/kmsi"):
                         '<h1>Stay signed in?</h1><form action="https://portal.azure.com/signed">'
                         '<input type="submit" name="persist" id="idBtn_Back" value="No">'
@@ -58,5 +61,5 @@ class AzureEnrollmentTest(unittest.IsolatedAsyncioTestCase):
                                                    lambda *_: None, lambda: "123456"), 15)
 
         self.assertEqual(forms[2:], [{"loginfmt": [email]}, {"passwd": ["fixture-password"]},
-                                    {"otc": ["123456"]}, {"persist": ["Yes"]}])
+                                    {"otc": ["123456"]}, {"optional": ["not-now"]}, {"persist": ["Yes"]}])
         self.assertTrue(any(cookie["name"] == "fixture" for cookie in state["cookies"]))

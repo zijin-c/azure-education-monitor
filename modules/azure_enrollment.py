@@ -53,7 +53,7 @@ async def sign_in(portal_url, email, password, set_stage, take_code, wants_code=
             page = await context.new_page()
             await page.goto(portal_url, wait_until="domcontentloaded", timeout=30000)
             email_sent = password_sent = False
-            choose_code = other_method_used = False
+            choose_code = other_method_used = postponed_enrollment = False
             last_prompt = 0.0
             last_email = last_password = last_code = 0.0
             loop = asyncio.get_running_loop()
@@ -120,6 +120,14 @@ async def sign_in(portal_url, email, password, set_stage, take_code, wants_code=
                             if await keep_session.is_visible():
                                 await keep_session.click(timeout=3000)
                                 last_prompt = loop.time()
+                        elif await page.get_by_text(
+                                re.compile(r"^Let['’]s keep your account secure$", re.I), exact=False
+                        ).first.is_visible():
+                            phase = "additional_setup"
+                            not_now = page.get_by_text("Not now", exact=True).first
+                            if not postponed_enrollment and await not_now.is_visible():
+                                await not_now.click(timeout=3000)
+                                postponed_enrollment = True
                         elif password_sent:
                             if (now - last_password >= 1 and await password_field.is_visible()
                                     and await error_visible(page, "#passwordError:visible, #i0118Error:visible")):
