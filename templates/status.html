@@ -21,6 +21,30 @@
         <ul class="products">{% for product in record.products %}<li>{{ product }}</li>{% endfor %}</ul>
       </details>
       {% endif %}
+      <details class="change-history">
+        <summary>变动记录 · {{ record.changes|length }} 次</summary>
+        {% if record.changes %}
+        <ol class="change-list">
+          {% for change in record.changes %}
+          <li>
+            <time>{{ change.at }}</time>
+            <div class="change-columns">
+              {% if change.added %}
+              <div><strong class="added-heading">新增 {{ change.added|length }} 项</strong>
+                <ul>{% for product in change.added %}<li>{{ product }}</li>{% endfor %}</ul>
+              </div>
+              {% endif %}
+              {% if change.removed %}
+              <div><strong class="removed-heading">移除 {{ change.removed|length }} 项</strong>
+                <ul>{% for product in change.removed %}<li>{{ product }}</li>{% endfor %}</ul>
+              </div>
+              {% endif %}
+            </div>
+          </li>
+          {% endfor %}
+        </ol>
+        {% else %}<p class="muted">暂无产品变动</p>{% endif %}
+      </details>
     </article>
     {% else %}<p class="muted empty">暂无账号</p>{% endfor %}
   </section>

@@ -15,6 +15,8 @@ import json
 import os
 import re
 import time
+from collections import deque
+from functools import lru_cache
 from pathlib import Path
 
 import monitor_config as mcfg
@@ -103,21 +105,52 @@ def append_event(event: dict) -> None:
         f.write(line + "\n")
 
 
-def read_recent_events(limit: int = 50) -> list[dict]:
-    path = mcfg.EVENTS_FILE
-    if not path.is_file():
-        return []
-    out: list[dict] = []
+def _iter_events(path: Path):
     try:
         with open(path, "r", encoding="utf-8") as f:
             for line in f:
-                line = line.strip()
-                if not line:
-                    continue
                 try:
-                    out.append(json.loads(line))
-                except Exception:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
                     continue
+                if isinstance(event, dict):
+                    yield event
+    except (OSError, UnicodeError):
+        return
+
+
+def read_recent_events(limit: int = 50) -> list[dict]:
+    return list(deque(_iter_events(mcfg.EVENTS_FILE), maxlen=limit))
+
+
+@lru_cache(maxsize=2)
+def _account_changes(path: Path, revision: tuple[int, int, int]) -> dict[str, list[dict]]:
+    """Cache only the public projection, invalidated by each ledger append."""
+    histories: dict[str, list[dict]] = {}
+    for event in _iter_events(path):
+        if event.get("first_run", event.get("severity") == "info"):
+            continue
+        account, timestamp = event.get("account"), event.get("at")
+        if not isinstance(account, str) or not isinstance(timestamp, str) or not timestamp:
+            continue
+        added = event.get("added") or []
+        removed = event.get("removed") or []
+        if not (added or removed):
+            continue
+        if any(not isinstance(names, list) or not all(isinstance(name, str) for name in names)
+               for names in (added, removed)):
+            continue
+        histories.setdefault(account.lower(), []).append({"at": timestamp, "added": added, "removed": removed})
+
+    for history in histories.values():
+        history.reverse()
+    return histories
+
+
+def read_account_changes() -> dict[str, list[dict]]:
+    path = mcfg.EVENTS_FILE
+    try:
+        stat = path.stat()
     except OSError:
-        return []
-    return out[-limit:]
+        return {}
+    return _account_changes(path, (stat.st_ino, stat.st_size, stat.st_mtime_ns))

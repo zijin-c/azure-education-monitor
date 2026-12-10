@@ -272,6 +272,7 @@ def create_public_app(service):
             stages = {email: job["stage"] for email, job in service.sign_ins.items()}
             running = service.running
         groups = {group: [] for group in TYPES}
+        histories = snapshot_store.read_account_changes()
         for account in settings["accounts"].values():
             email = account["email"]
             latest = snapshot_store.load_latest(email) or {}
@@ -293,7 +294,8 @@ def create_public_app(service):
             group.append({"number": len(group) + 1, "state": state,
                           "total": latest.get("summary", {}).get("total"), "captured": latest.get("captured_at"),
                           "checked": attempt.get("at"),
-                          "products": [product["name"] for product in latest.get("products") or []]})
+                          "products": [product["name"] for product in latest.get("products") or []],
+                          "changes": histories.get(email.lower(), [])})
         return render_template("status.html", groups=groups, types=TYPES, running=running,
                                interval=settings["interval_minutes"])
 

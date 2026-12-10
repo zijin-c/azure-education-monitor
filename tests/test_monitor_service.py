@@ -2,10 +2,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import monitor
 import server
+from modules import telegram
+from modules.inventory_diff import diff_snapshots
 from utils import snapshot_store
 
 
@@ -91,3 +93,65 @@ class PublicCatalogTest(unittest.TestCase):
         self.assertIn(b"<li>Windows Server &lt;Preview&gt;</li>", response.data)
         for private in (email, "private label", "private scan error", "private source"):
             self.assertNotIn(private.encode(), response.data)
+
+    def test_anonymous_change_history_is_per_account_and_skips_baselines(self):
+        first, second = "first@example.com", "second@example.com"
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+            with patch.multiple(server.mcfg, STATE_DIR=directory / "state", SNAPSHOT_DIR=directory / "snapshots",
+                                EVENTS_FILE=directory / "events.jsonl"):
+                service = server.MonitorService(directory)
+                service.save_settings(accounts={email: {"email": email, "type": "server-only", "enabled": True}
+                                                for email in (first, second)})
+                client = server.create_public_app(service).test_client()
+                baseline = {"account": first, "at": "2026-12-03 07:00:00", "added": ["Baseline product"], "removed": []}
+                events = [
+                    {**baseline, "severity": "info"},
+                    {**baseline, "first_run": True, "added": ["New baseline product"]},
+                    {**baseline, "first_run": False, "added": []},
+                    {"account": first, "at": "2026-12-04 07:00:00", "severity": "warn", "added": ["Older addition"]},
+                    {"account": second, "at": "2026-12-05 07:00:00", "first_run": False, "removed": ["Second removal"]},
+                ]
+                for event in events:
+                    snapshot_store.append_event(event)
+                self.assertNotIn(b"New addition", client.get("/").data)
+                snapshot_store.append_event({"account": first, "at": "2026-12-06 07:00:00", "first_run": False,
+                                             "added": ["New addition"], "removed": ["Old removal"],
+                                             "label": "private label", "snapshot": "private path"})
+                response = client.get("/")
+
+        first_card, second_card = response.data.split(b'<article class="account">')[1:]
+        self.assertLess(first_card.index(b"New addition"), first_card.index(b"Older addition"))
+        self.assertIn(b"Old removal", first_card)
+        self.assertIn(b"2026-12-06 07:00:00", first_card)
+        self.assertIn(b"Second removal", second_card)
+        self.assertNotIn(b"Second removal", first_card)
+        self.assertNotIn(b"New addition", second_card)
+        for private in (first, second, "private label", "private path", "Baseline product", "New baseline product"):
+            self.assertNotIn(private.encode(), response.data)
+
+
+class TelegramChangeTest(unittest.TestCase):
+    def test_same_total_replacement_queues_and_dispatches(self):
+        previous = {"products": [{"name": "Old product"}]}
+        current = {"products": [{"name": "New product"}]}
+        account = {"label": "Fixture", "email": "fixture@example.com", "ok": True}
+        result = {**account, "diff": diff_snapshots(previous, current)}
+        messages = telegram.change_messages(result, "测试分组")
+        self.assertEqual(len(messages), 1)
+        for text in ("1 → 1", "新增 · New product", "移除 · Old product"):
+            self.assertIn(text, messages[0])
+        for unchanged in ({**account, "diff": diff_snapshots(current, current)},
+                          {**account, "diff": diff_snapshots(None, current)}, {**result, "ok": False}):
+            self.assertEqual(telegram.change_messages(unchanged, "测试分组"), [])
+
+        with TemporaryDirectory() as directory:
+            service = server.MonitorService(Path(directory))
+            service.save_settings(telegram_token="fixture-token", telegram_chat="42")
+            service.enqueue(messages)
+            with patch.object(telegram, "send_message", new_callable=Mock) as send, \
+                    patch.object(service.wake_notifications, "wait", side_effect=StopIteration):
+                with self.assertRaises(StopIteration):
+                    service.deliver_forever()
+                send.assert_called_once_with("fixture-token", "42", messages[0])
+            self.assertEqual(list((Path(directory) / "outbox").glob("*.json")), [])

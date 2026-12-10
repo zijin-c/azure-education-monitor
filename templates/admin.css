@@ -21,6 +21,15 @@ details { margin: .6rem 0 0; }
 summary { color: #234d84; cursor: pointer; }
 .products { columns: 2; padding-left: 1.25rem; }
 .products li { break-inside: avoid; margin-bottom: .35rem; }
+.change-history { margin-top: .9rem; }
+.change-list { list-style: none; padding: 0; margin: .55rem 0 0; }
+.change-list > li { border-top: 1px solid #e4eaf2; padding: .7rem 0; }
+.change-list time { display: block; color: #516181; margin-bottom: .3rem; }
+.change-columns { display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; }
+.change-columns > div { flex: 1 1 240px; }
+.change-columns ul { padding-left: 1.2rem; margin: .25rem 0 0; }
+.added-heading { color: #226447; }
+.removed-heading { color: #992c20; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem 1rem; }
 details .form-grid { margin-top: .7rem; }
 label { font-weight: 550; display: grid; gap: .3rem; }

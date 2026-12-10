@@ -238,6 +238,7 @@ async def run_account(browser, account: dict, args, notifier) -> dict:
             "label": label,
             "headline": diff["headline"],
             "severity": diff["severity"],
+            "first_run": diff["first_run"],
             "total_prev": diff["total_prev"],
             "total_cur": diff["total_cur"],
             "added": [p["name"] for p in diff.get("added") or []],
