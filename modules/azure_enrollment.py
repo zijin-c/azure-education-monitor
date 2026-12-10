@@ -114,9 +114,11 @@ async def sign_in(portal_url, email, password, set_stage, take_code, wants_code=
                         elif now - last_prompt >= 3 and (current.path.lower().endswith("/kmsi") or
                                 await page.get_by_text("Stay signed in?", exact=False).first.is_visible()):
                             phase = "return_portal"
-                            no_button = page.locator('#idBtn_Back:visible, #declineButton:visible, input[value="No"]:visible').first
-                            if await no_button.is_visible():
-                                await no_button.click(timeout=3000)
+                            keep_session = page.locator('#idSIButton9:visible, input[value="Yes"]:visible').first
+                            if not await keep_session.is_visible():
+                                keep_session = page.get_by_role("button", name="Yes", exact=True).first
+                            if await keep_session.is_visible():
+                                await keep_session.click(timeout=3000)
                                 last_prompt = loop.time()
                         elif password_sent:
                             if (now - last_password >= 1 and await password_field.is_visible()

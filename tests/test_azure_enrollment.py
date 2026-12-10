@@ -33,8 +33,12 @@ class AzureEnrollmentTest(unittest.IsolatedAsyncioTestCase):
                         '<input name="loginfmt" aria-hidden="true" tabindex="-1">'
                         '<input type="password" name="passwd"><button type="submit">Sign in</button></form>',
                     ("login.microsoftonline.com", "/fixture-code"):
-                        '<form action="https://portal.azure.com/signed">'
+                        '<form action="/kmsi">'
                         '<input name="otc" autocomplete="one-time-code"><button type="submit">Verify</button></form>',
+                    ("login.microsoftonline.com", "/kmsi"):
+                        '<h1>Stay signed in?</h1><form action="https://portal.azure.com/signed">'
+                        '<input type="submit" name="persist" id="idBtn_Back" value="No">'
+                        '<input type="submit" name="persist" id="idSIButton9" value="Yes"></form>',
                     ("portal.azure.com", "/signed"):
                         f'<button aria-label="Account menu Currently signed in as {email}, under Test tenant">Account</button>',
                 }
@@ -53,5 +57,6 @@ class AzureEnrollmentTest(unittest.IsolatedAsyncioTestCase):
             state = await asyncio.wait_for(sign_in("https://portal.azure.com/start", email, "fixture-password",
                                                    lambda *_: None, lambda: "123456"), 15)
 
-        self.assertEqual(forms[2:], [{"loginfmt": [email]}, {"passwd": ["fixture-password"]}, {"otc": ["123456"]}])
+        self.assertEqual(forms[2:], [{"loginfmt": [email]}, {"passwd": ["fixture-password"]},
+                                    {"otc": ["123456"]}, {"persist": ["Yes"]}])
         self.assertTrue(any(cookie["name"] == "fixture" for cookie in state["cookies"]))
