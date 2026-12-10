@@ -64,3 +64,30 @@ class AccountDeletionTest(unittest.TestCase):
                 self.assertNotIn(email, service.status)
                 self.assertNotIn(email, server.MonitorService(directory).settings["accounts"])
                 self.assertNotIn("账号 01".encode(), public.get("/").data)
+
+
+class PublicCatalogTest(unittest.TestCase):
+    def test_anonymous_page_shows_the_last_catalog_with_product_names_only(self):
+        email = "fixture@example.com"
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+            with patch.multiple(server.mcfg, STATE_DIR=directory / "state", SNAPSHOT_DIR=directory / "snapshots"):
+                service = server.MonitorService(directory)
+                service.save_settings(accounts={email: {"email": email, "label": "private label",
+                                                         "type": "server-only", "enabled": True}})
+                server.write_json(snapshot_store.state_path(email), {"cookies": [], "origins": []})
+                snapshot_store.save_snapshot(email, {
+                    "account": email,
+                    "summary": {"total": 1},
+                    "products": [{"name": "Windows Server <Preview>", "source": "private source"}],
+                })
+                service.record_status(email, False, "private scan error")
+
+                response = server.create_public_app(service).test_client().get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("Set-Cookie", response.headers)
+        self.assertIn(b"<details open>", response.data)
+        self.assertIn(b"<li>Windows Server &lt;Preview&gt;</li>", response.data)
+        for private in (email, "private label", "private scan error", "private source"):
+            self.assertNotIn(private.encode(), response.data)

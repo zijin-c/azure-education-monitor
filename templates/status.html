@@ -15,6 +15,12 @@
         {% if record.captured %}<small>上次成功 {{ record.captured }}</small>{% endif %}</div>
       </div>
       {% if record.checked %}<small>最近检查 {{ record.checked }}</small>{% endif %}
+      {% if record.products %}
+      <details open>
+        <summary>产品清单</summary>
+        <ul class="products">{% for product in record.products %}<li>{{ product }}</li>{% endfor %}</ul>
+      </details>
+      {% endif %}
     </article>
     {% else %}<p class="muted empty">暂无账号</p>{% endfor %}
   </section>

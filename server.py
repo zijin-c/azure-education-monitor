@@ -292,7 +292,8 @@ def create_public_app(service):
             group = groups[account["type"]]
             group.append({"number": len(group) + 1, "state": state,
                           "total": latest.get("summary", {}).get("total"), "captured": latest.get("captured_at"),
-                          "checked": attempt.get("at")})
+                          "checked": attempt.get("at"),
+                          "products": [product["name"] for product in latest.get("products") or []]})
         return render_template("status.html", groups=groups, types=TYPES, running=running,
                                interval=settings["interval_minutes"])
 

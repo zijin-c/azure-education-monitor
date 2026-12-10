@@ -16,4 +16,4 @@ git clone https://github.com/zijin-c/azure-education-monitor.git && cd azure-edu
 
 ## 扫描结果
 
-免登录状态页显示每组账号的状态、产品数量及上次成功时间。管理员后台还可查看产品名称和具体错误。每轮报告保存在 `runtime/results/`，快照保存在 `runtime/data/inventory/snapshots/`。目录不完整或授权失效时，保留上次成功的快照。账号类型是管理员配置的分组，采集始终以该账号可见的完整目录为准。
+免登录状态页按账号显示状态、上次成功时间及当时的产品数量和名称。管理员后台还可查看账号邮箱和具体错误。每轮报告保存在 `runtime/results/`，快照保存在 `runtime/data/inventory/snapshots/`。目录不完整或授权失效时，保留上次成功的快照。账号类型是管理员配置的分组，采集始终以该账号可见的完整目录为准。
