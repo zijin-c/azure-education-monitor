@@ -1,0 +1,37 @@
+{
+  "_说明": "复制成 notify.json 后按需开启。没有 notify.json 时默认只走终端 + 文件留档。",
+  "min_severity": "warn",
+  "_min_severity": "info / warn / critical —— 低于该级别的变动不推送（文件留档仍会写）",
+  "channels": {
+    "console": true,
+    "file": true,
+    "desktop": true,
+    "webhook": [
+      {
+        "name": "企业微信",
+        "url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=REPLACE_ME",
+        "format": "wecom"
+      },
+      {
+        "name": "钉钉",
+        "url": "https://oapi.dingtalk.com/robot/send?access_token=REPLACE_ME",
+        "format": "dingtalk",
+        "secret": ""
+      },
+      {
+        "name": "飞书",
+        "url": "https://open.feishu.cn/open-apis/bot/v2/hook/REPLACE_ME",
+        "format": "feishu"
+      }
+    ],
+    "email": {
+      "smtp_host": "smtp.qq.com",
+      "smtp_port": 465,
+      "use_ssl": true,
+      "username": "you@qq.com",
+      "password": "邮箱授权码",
+      "from": "you@qq.com",
+      "to": "you@qq.com"
+    }
+  }
+}

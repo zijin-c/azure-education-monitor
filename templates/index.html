@@ -1,0 +1,56 @@
+{% extends 'base.html' %}
+{% macro account_form(account=None) %}
+<form method="post" action="{{ url_for('accounts') }}" enctype="multipart/form-data" class="form-grid">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Azure 账号邮箱<input required type="email" name="email" value="{{ account.email if account else '' }}" {{ 'readonly' if account else '' }}></label>
+  <label>显示名称<input name="label" maxlength="80" value="{{ account.label if account else '' }}"></label>
+  <label>账号类型<select name="type">{% for key, name in types.items() %}<option value="{{ key }}" {{ 'selected' if account and account.type == key else '' }}>{{ name }}</option>{% endfor %}</select></label>
+  <label>导入 Azure 会话<input name="storage_state" type="file" accept=".json,application/json"></label>
+  <label class="checkbox"><input name="enabled" type="checkbox" {{ 'checked' if not account or account.enabled else '' }}> 启用扫描</label>
+  <div><button type="submit">保存账号</button></div>
+</form>
+{% endmacro %}
+{% block body %}
+<header><div class="topbar"><a href="{{ url_for('index') }}">Azure 软件目录</a>
+  <form action="{{ url_for('logout') }}" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">退出</button></form>
+</div></header>
+<main class="dashboard">
+  {% for msg in get_flashed_messages() %}<p class="notice" role="status">{{ msg }}</p>{% endfor %}
+  <section class="overview">
+    <div><h1>产品目录</h1><p class="muted">每 {{ interval }} 分钟扫描 · {{ '正在扫描' if running else '等待下一轮' }}</p></div>
+    <form action="{{ url_for('scan') }}" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button {{ 'disabled' if running else '' }}>立即扫描</button></form>
+  </section>
+  {% for key, name in types.items() %}
+  <section class="panel group">
+    <h2>{{ name }}</h2>
+    {% for account in accounts if account.type == key %}
+    <article class="account">
+      <div class="account-title">
+        <div><strong>{{ account.label or account.email }}</strong>{% if account.label %}<small>{{ account.email }}</small>{% endif %}</div>
+        <div>{% if account.snapshot %}<strong>{{ account.snapshot.summary.total }} 项</strong><small>{{ account.snapshot.captured_at }}</small>{% else %}<span class="muted">暂无快照</span>{% endif %}</div>
+      </div>
+      <small class="muted">{{ '已启用' if account.enabled else '已停用' }} · {{ '已导入会话' if account.has_session else '待导入会话' }}</small>
+      {% if account.status and not account.status.ok %}<p class="error" role="status">{{ account.status.error }}</p>{% endif %}
+      {% if account.snapshot %}<details><summary>查看产品名称</summary><ul class="products">{% for item in account.snapshot.products %}<li>{{ item.name }}</li>{% endfor %}</ul></details>{% endif %}
+      <details><summary>编辑账号或更新会话</summary>{{ account_form(account) }}</details>
+    </article>
+    {% else %}<p class="muted empty">暂无账号</p>{% endfor %}
+  </section>
+  {% endfor %}
+  <section class="panel"><h2>添加账号</h2>{{ account_form() }}</section>
+  <section class="panel"><h2>扫描与通知</h2>
+    <form method="post" action="{{ url_for('settings') }}" class="form-grid">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label>扫描间隔（分钟）<input name="interval" type="number" min="1" max="1440" value="{{ interval }}" required></label>
+      <label>Telegram Chat ID<input name="telegram_chat" value="{{ telegram_chat }}" placeholder="留空关闭推送"></label>
+      <label>Telegram Bot Token<input name="telegram_token" type="password" autocomplete="off" placeholder="{{ '已保存，留空保留' if telegram_set else '输入 BotFather 发放的 Token' }}"></label>
+      <div class="align-end"><button>保存设置</button></div>
+    </form>
+    {% if telegram_set and telegram_chat %}
+    <form class="test-form" action="{{ url_for('telegram_test') }}" method="post">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button>发送测试通知</button>
+    </form>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}

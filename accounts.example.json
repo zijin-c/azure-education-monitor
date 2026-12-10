@@ -1,0 +1,6 @@
+{
+  "accounts": [
+    { "label": "纯 Server 示例", "type": "server-only", "email": "server@example.com", "enabled": true },
+    { "label": "带单组件示例", "type": "with-components", "email": "suite@example.com", "enabled": true }
+  ]
+}

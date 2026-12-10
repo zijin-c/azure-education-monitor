@@ -1,0 +1,25 @@
+services:
+  monitor:
+    build: .
+    user: "${MONITOR_UID:-1000}:${MONITOR_GID:-1000}"
+    init: true
+    restart: unless-stopped
+    read_only: true
+    shm_size: 512m
+    tmpfs:
+      - /tmp
+    environment:
+      HOME: /tmp
+      TZ: "${MONITOR_TZ:-Asia/Shanghai}"
+      ADMIN_HOST: 0.0.0.0
+      ADMIN_HTTPS: "${ADMIN_HTTPS:-0}"
+    ports:
+      - "127.0.0.1:${ADMIN_PORT:?run bash deploy.sh first}:8080"
+    volumes:
+      - ./runtime/data:/app/data
+      - ./runtime/results:/app/results
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
