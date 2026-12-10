@@ -28,6 +28,20 @@ from utils import snapshot_store
 TYPES = {"server-only": "纯 Server", "with-components": "带单组件"}
 EMAIL = re.compile(r"[a-z0-9][a-z0-9_.+\-]{0,63}@[a-z0-9][a-z0-9.\-]{1,188}", re.IGNORECASE)
 LOG = logging.getLogger(__name__)
+SIGN_IN_ERRORS = {
+    "open_login": "服务器未能打开微软登录页。请确认部署服务器可以访问 Azure 门户和微软登录站点。",
+    "find_email": "微软登录页没有显示可用的邮箱输入框。请重试，或在本机正常登录后导入会话。",
+    "email_rejected": "微软未接受该邮箱。请核对账号邮箱。",
+    "find_password": "微软没有打开密码输入页面。该账号可能要求其他登录方式，请在本机登录后导入会话。",
+    "password_rejected": "微软未接受本次密码登录。请核对密码及账号状态，再重新登录。",
+    "verify_login": "微软验证未完成或超时。请在重新登录后及时完成 Authenticator 确认。",
+    "enter_code": "微软验证码验证未完成或超时。请重新登录，并在后台输入当前的有效验证码。",
+    "return_portal": "微软处理完验证后没有返回 Azure 门户。请重试，或在本机登录后导入会话。",
+    "verify_portal": "已进入 Azure 门户，但未能核对当前登录邮箱。请确认选择了正确的 Azure 账号。",
+    "additional_setup": "微软要求补充账号的安全信息。请在本机完成安全设置，再重新登录或导入会话。",
+    "external_provider": "该账号需要学校或组织自己的登录页面。请在本机完成登录后导入会话。",
+    "unexpected_page": "登录跳转到了未预期的页面。请在本机正常登录后导入会话。",
+}
 
 
 def read_json(path, default):
@@ -83,7 +97,7 @@ class MonitorService:
         if job and job["stage"] in {"starting", "verification", "code"}:
             return False
         self.sign_ins[email] = {"stage": "starting", "code": None, "number": None,
-                                "can_choose": False, "choose_code": False}
+                                "can_choose": False, "choose_code": False, "error": ""}
         Thread(target=self.complete_sign_in, args=(email, password), daemon=True,
                name="azure-first-login").start()
         return True
@@ -124,9 +138,12 @@ class MonitorService:
                         break
                 time.sleep(0.25)
         except Exception as error:
-            LOG.warning("Azure 首次登录未完成（%s）", type(error).__name__)
+            reason = getattr(error, "reason", "")
+            message = SIGN_IN_ERRORS.get(reason, "未能启动浏览器或保存会话。请检查服务器日志后重试。")
+            LOG.warning("Azure 首次登录未完成（%s）", reason if reason in SIGN_IN_ERRORS else type(error).__name__)
             with self.lock:
-                self.sign_ins[email].update(stage="failed", code=None, number=None, can_choose=False, choose_code=False)
+                self.sign_ins[email].update(stage="failed", code=None, number=None, can_choose=False,
+                                            choose_code=False, error=message)
 
     def enqueue(self, messages):
         with self.lock:
@@ -419,7 +436,8 @@ def create_app(directory, *, background=False, service=None):
             stages = {email: job["stage"] for email, job in service.sign_ins.items()}
             numbers = {email: job.get("number") for email, job in service.sign_ins.items()}
             choices = {email: job["can_choose"] for email, job in service.sign_ins.items()}
-        return render_template("azure-login.html", stages=stages, numbers=numbers, choices=choices)
+            errors = {email: job.get("error", "") for email, job in service.sign_ins.items()}
+        return render_template("azure-login.html", stages=stages, numbers=numbers, choices=choices, errors=errors)
 
     @app.post("/scan")
     def scan():

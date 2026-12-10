@@ -32,7 +32,7 @@
         <div class="align-end"><button>提交验证码</button></div>
       </form>
       {% elif stage == 'ready' %}<p>登录成功。已保存这个账号的独立会话，启用的账号会自动开始扫描。</p>
-      {% elif stage == 'failed' %}<p class="error">登录未完成。请核对密码及微软验证要求，再到后台重试，或导入已有会话。</p>
+      {% elif stage == 'failed' %}<p class="error" role="alert">{{ errors[email] }}</p>
       {% endif %}
     </article>
     {% else %}<p class="muted">暂无登录任务</p>{% endfor %}

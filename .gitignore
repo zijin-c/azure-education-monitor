@@ -27,3 +27,5 @@
 !templates/
 !templates/*.html
 !templates/*.css
+!tests/
+!tests/test_azure_enrollment.py
