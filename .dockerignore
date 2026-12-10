@@ -10,6 +10,7 @@
 !modules/catalog_reader.py
 !modules/inventory_diff.py
 !modules/notifier.py
+!modules/scan_schedule.py
 !modules/telegram.py
 !utils/
 !utils/__init__.py
@@ -18,3 +19,4 @@
 !templates/
 !templates/*.html
 !templates/*.css
+!templates/catalog-search.js

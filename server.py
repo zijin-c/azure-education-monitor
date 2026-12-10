@@ -23,6 +23,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import monitor
 import monitor_config as mcfg
 from modules import telegram
+from modules.scan_schedule import ScanSchedule
 from utils import snapshot_store
 
 TYPES = {"server-only": "纯 Server", "with-components": "带单组件"}
@@ -68,11 +69,10 @@ class MonitorService:
         self.lock = Lock()
         self.wake_scan = Event()
         self.wake_notifications = Event()
-        self.requested = False
+        self.schedule = ScanSchedule()
         self.running = False
         self.scanning = set()
         self.sign_ins = {}
-        self.last_finished = 0.0
         self.status = read_json(directory / "status.json", {})
         self.settings = read_json(directory / "settings.json", {
             "interval_minutes": 30, "accounts": {}, "telegram_token": "", "telegram_chat": "",
@@ -166,7 +166,7 @@ class MonitorService:
                         self.status.pop(email, None)
                         write_json(self.directory / "status.json", self.status)
                         if self.settings["accounts"][email]["enabled"]:
-                            self.requested = True
+                            self.schedule.prioritize(email)
                         self.wake_scan.set()
                         break
                 time.sleep(0.25)
@@ -206,6 +206,11 @@ class MonitorService:
                         break
             self.wake_notifications.wait(30)
 
+    def eligible_accounts(self):
+        return {account["email"]: account for account in self.settings["accounts"].values()
+                if account["enabled"] and snapshot_store.state_path(account["email"]).is_file()
+                and self.sign_ins.get(account["email"], {}).get("stage") not in {"starting", "verification", "code"}}
+
     def scan_forever(self):
         options = SimpleNamespace(cdp=None, headless=True, slow_mo=0, keep_open=False, proxy=None,
                                   ready_timeout=90, dump_dom=False, account_timeout=180,
@@ -213,47 +218,38 @@ class MonitorService:
         while True:
             self.wake_scan.clear()
             with self.lock:
-                accounts = [account for account in self.settings["accounts"].values()
-                            if account["enabled"] and snapshot_store.state_path(account["email"]).is_file()
-                            and self.sign_ins.get(account["email"], {}).get("stage") not in {"starting", "verification", "code"}]
-                remaining = self.last_finished + self.settings["interval_minutes"] * 60 - time.monotonic()
-                due = bool(accounts) and (not self.last_finished or self.requested or remaining <= 0)
-                if due:
+                accounts = self.eligible_accounts()
+                now = time.monotonic()
+                self.schedule.sync(accounts)
+                email, delay = self.schedule.next_scan(now, self.settings["interval_minutes"] * 60)
+                if email is not None and delay == 0:
+                    account = accounts[email]
+                    self.schedule.start(email, now)
                     self.running = True
-                    self.requested = False
-                    self.scanning = {account["email"] for account in accounts}
-            if not due:
-                self.wake_scan.wait(max(0, remaining) if accounts else None)
+                    self.scanning = {email}
+            if email is None or delay > 0:
+                self.wake_scan.wait(delay)
                 continue
 
-            by_email = {account["email"]: account for account in accounts}
-            completed = set()
-
-            def on_result(result):
-                self.record_status(result["email"], result["ok"], result["error"])
-                account = by_email[result["email"]]
-                completed.add(result["email"])
+            try:
+                try:
+                    result, = asyncio.run(monitor.run_round(options, None, accounts=[account]))
+                except Exception as error:
+                    LOG.error("扫描失败（%s）", type(error).__name__)
+                    result = {"email": email, "label": account.get("label"), "ok": False,
+                              "error": f"扫描流程异常（{type(error).__name__}）"}
+                self.record_status(email, result["ok"], result["error"])
                 try:
                     self.enqueue(telegram.scan_messages(result, TYPES[account["type"]]))
                 except OSError:
                     LOG.exception("无法保存 Telegram 待发送消息")
-
-            try:
-                results = asyncio.run(monitor.run_round(options, None, accounts=accounts, on_result=on_result))
-            except Exception as error:
-                LOG.error("扫描失败（%s）", type(error).__name__)
-                for account in accounts:
-                    if account["email"] not in completed:
-                        on_result({"email": account["email"], "label": account.get("label"), "ok": False,
-                                   "error": f"扫描流程异常（{type(error).__name__}）"})
-            else:
                 try:
-                    monitor.write_report(results)
+                    monitor.write_report([result])
                 except Exception:
                     LOG.exception("无法写入本轮扫描报告")
             finally:
                 with self.lock:
-                    self.last_finished = time.monotonic()
+                    self.schedule.last_finished = time.monotonic()
                     self.running = False
                     self.scanning.clear()
 
@@ -271,6 +267,10 @@ def create_public_app(service):
     @app.get("/style.css")
     def style():
         return send_from_directory(Path(app.root_path) / "templates", "admin.css")
+
+    @app.get("/catalog-search.js")
+    def catalog_search():
+        return send_from_directory(Path(app.root_path) / "templates", "catalog-search.js")
 
     @app.get("/")
     def index():
@@ -453,7 +453,7 @@ def create_app(directory, *, background=False, service=None):
             entry = {"email": email, "label": label, "type": kind, "enabled": "enabled" in request.form}
             service.save_settings(accounts={**service.settings["accounts"], email: entry})
             if entry["enabled"] and state:
-                service.requested = True
+                service.schedule.prioritize(email)
             if password and not state:
                 started = service.start_sign_in(email, password)
                 if not started:
@@ -495,14 +495,13 @@ def create_app(directory, *, background=False, service=None):
     def scan():
         with service.lock:
             if service.running:
-                flash("已有一轮扫描在运行。")
-            elif not any(account["enabled"] and snapshot_store.state_path(account["email"]).is_file()
-                         for account in service.settings["accounts"].values()):
+                flash("已有账号正在扫描，请等当前扫描完成。")
+            elif not service.eligible_accounts():
                 flash("请先启用一个已登录 Azure 的账号。")
             else:
-                service.requested = True
+                service.schedule.manual = True
                 service.wake_scan.set()
-                flash("已请求扫描。")
+                flash("已请求扫描下一个账号。")
         return redirect(url_for("index"))
 
     if background:

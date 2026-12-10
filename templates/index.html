@@ -18,8 +18,8 @@
 <main class="dashboard">
   {% for msg in get_flashed_messages() %}<p class="notice" role="status">{{ msg }}</p>{% endfor %}
   <section class="overview">
-    <div><h1>产品目录</h1><p class="muted">每 {{ interval }} 分钟扫描 · {{ '正在扫描' if running else '等待下一轮' }}</p></div>
-    <form action="{{ url_for('scan') }}" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button {{ 'disabled' if running else '' }}>立即扫描</button></form>
+    <div><h1>产品目录</h1><p class="muted">每账号 {{ interval }} 分钟 · {{ '正在扫描' if running else '等待下一账号' }}</p></div>
+    <form action="{{ url_for('scan') }}" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button {{ 'disabled' if running else '' }}>扫描下一个账号</button></form>
   </section>
   {% for key, name in types.items() %}
   <section class="panel group">
@@ -52,7 +52,7 @@
   <section class="panel"><h2>扫描与通知</h2>
     <form method="post" action="{{ url_for('settings') }}" class="form-grid">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      <label>扫描间隔（分钟）<input name="interval" type="number" min="1" max="1440" value="{{ interval }}" required></label>
+      <label>每个账号的扫描周期（分钟）<input name="interval" type="number" min="1" max="1440" value="{{ interval }}" required></label>
       <label>Telegram Chat ID<input name="telegram_chat" value="{{ telegram_chat }}" placeholder="留空关闭推送"></label>
       <label>Telegram Bot Token<input name="telegram_token" type="password" autocomplete="off" placeholder="{{ '已保存，留空保留' if telegram_set else '输入 BotFather 发放的 Token' }}"></label>
       <div class="align-end"><button>保存设置</button></div>

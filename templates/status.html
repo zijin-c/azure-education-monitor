@@ -1,14 +1,19 @@
 {% extends 'base.html' %}
 {% block title %}监测状态 · Azure 软件目录{% endblock %}
+{% block head %}<script defer src="{{ url_for('catalog_search') }}"></script>{% endblock %}
 {% block body %}
 <header><div class="topbar"><strong>Azure 软件目录</strong></div></header>
 <main class="dashboard">
-  <section class="overview"><div><h1>监测状态</h1><p class="muted">每 {{ interval }} 分钟扫描 · {{ '正在扫描' if running else '等待下一轮' }}</p></div></section>
+  <section class="overview"><div><h1>监测状态</h1><p class="muted">每账号 {{ interval }} 分钟 · {{ '正在扫描' if running else '等待下一账号' }}</p></div></section>
+  <section class="panel" role="search">
+    <label for="product-search">搜索产品<input id="product-search" type="search" autocomplete="off" placeholder="例如 Windows Server 2022"></label>
+    <p id="product-search-result" class="muted" aria-live="polite"></p>
+  </section>
   {% for key, records in groups.items() %}
-  <section class="panel group">
+  <section class="panel group" data-catalog-group>
     <h2>{{ types[key] }}</h2>
     {% for record in records %}
-    <article class="account">
+    <article class="account" data-catalog-account>
       <div class="account-title">
         <div><strong>账号 {{ '%02d'|format(record.number) }}</strong><small>{{ record.state }}</small></div>
         <div>{% if record.total is not none %}<strong>{{ record.total }} 项</strong>{% else %}<span class="muted">暂无产品记录</span>{% endif %}
@@ -16,7 +21,7 @@
       </div>
       {% if record.checked %}<small>最近检查 {{ record.checked }}</small>{% endif %}
       {% if record.products %}
-      <details open>
+      <details class="catalog-products">
         <summary>产品清单</summary>
         <ul class="products">{% for product in record.products %}<li>{{ product }}</li>{% endfor %}</ul>
       </details>

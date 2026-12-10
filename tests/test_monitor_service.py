@@ -1,13 +1,17 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
+
+from playwright.async_api import async_playwright, expect
 
 import monitor
 import server
 from modules import telegram
 from modules.inventory_diff import diff_snapshots
+from modules.scan_schedule import ScanSchedule
 from utils import snapshot_store
 
 
@@ -30,6 +34,48 @@ class IsolatedScanTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second, result)
         scan.assert_awaited_once_with(browser, accounts[1], args, None)
         browser.close.assert_awaited_once()
+
+
+class ScanScheduleTest(unittest.TestCase):
+    def test_two_accounts_start_fifteen_minutes_apart_on_a_thirty_minute_cycle(self):
+        schedule = ScanSchedule()
+        schedule.sync(("first", "second"))
+        self.assertEqual(schedule.next_scan(0, 1800), ("first", 0))
+        schedule.start("first", 0)
+        schedule.last_finished = 20
+        schedule.sync(("first", "second"))
+        self.assertEqual(schedule.next_scan(20, 1800), ("second", 880))
+        self.assertEqual(schedule.next_scan(900, 1800), ("second", 0))
+        schedule.start("second", 900)
+        schedule.last_finished = 925
+        self.assertEqual(schedule.next_scan(925, 1800), ("first", 875))
+
+    def test_overdue_and_manual_scans_wait_for_idle_time(self):
+        schedule = ScanSchedule()
+        schedule.sync(("first", "second", "third"))
+        schedule.start("first", 0)
+        schedule.last_finished = 700
+        self.assertEqual(schedule.next_scan(700, 1800), ("second", 10))
+        schedule.start("second", 710)
+        schedule.last_finished = 730
+        self.assertEqual(schedule.next_scan(730, 1800), ("third", 580))
+        schedule.manual = True
+        self.assertEqual(schedule.next_scan(730, 1800), ("third", 10))
+        schedule.start("third", 740)
+        schedule.last_finished = 760
+        self.assertEqual(schedule.next_scan(760, 1800), ("first", 580))
+
+    def test_an_account_with_a_new_session_is_prioritized_within_normal_spacing(self):
+        schedule = ScanSchedule()
+        schedule.sync(("first", "second"))
+        schedule.start("first", 0)
+        schedule.last_finished = 20
+        schedule.prioritize("third")
+        schedule.sync(("first", "second", "third"))
+        self.assertEqual(schedule.next_scan(20, 1800), ("third", 580))
+        schedule.start("third", 600)
+        schedule.last_finished = 620
+        self.assertEqual(schedule.next_scan(620, 1800), ("second", 580))
 
 
 class AccountDeletionTest(unittest.TestCase):
@@ -89,7 +135,8 @@ class PublicCatalogTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("Set-Cookie", response.headers)
-        self.assertIn(b"<details open>", response.data)
+        self.assertIn("<summary>产品清单</summary>".encode(), response.data)
+        self.assertNotIn(b"<details open>", response.data)
         self.assertIn(b"<li>Windows Server &lt;Preview&gt;</li>", response.data)
         for private in (email, "private label", "private scan error", "private source"):
             self.assertNotIn(private.encode(), response.data)
@@ -120,7 +167,7 @@ class PublicCatalogTest(unittest.TestCase):
                                              "label": "private label", "snapshot": "private path"})
                 response = client.get("/")
 
-        first_card, second_card = response.data.split(b'<article class="account">')[1:]
+        first_card, second_card = response.data.split(b'<article class="account" data-catalog-account>')[1:]
         self.assertLess(first_card.index(b"New addition"), first_card.index(b"Older addition"))
         self.assertIn(b"Old removal", first_card)
         self.assertIn(b"2026-12-06 07:00:00", first_card)
@@ -129,6 +176,50 @@ class PublicCatalogTest(unittest.TestCase):
         self.assertNotIn(b"New addition", second_card)
         for private in (first, second, "private label", "private path", "Baseline product", "New baseline product"):
             self.assertNotIn(private.encode(), response.data)
+
+
+class PublicSearchTest(unittest.IsolatedAsyncioTestCase):
+    async def test_search_finds_products_across_accounts_and_restores_collapsed_lists(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+            with patch.multiple(server.mcfg, STATE_DIR=directory / "state", SNAPSHOT_DIR=directory / "snapshots",
+                                EVENTS_FILE=directory / "events.jsonl"):
+                service = server.MonitorService(directory)
+                accounts = {email: {"email": email, "type": kind, "enabled": True} for email, kind in (
+                    ("first@example.com", "server-only"), ("second@example.com", "with-components"))}
+                service.save_settings(accounts=accounts)
+                snapshot_store.save_snapshot("first@example.com", {"summary": {"total": 2},
+                                             "products": [{"name": "Windows Server 2022"}, {"name": "SQL Server"}]})
+                snapshot_store.save_snapshot("second@example.com", {"summary": {"total": 1},
+                                             "products": [{"name": "Windows Server 2019"}]})
+                client = server.create_public_app(service).test_client()
+
+                async def serve_fixture(route):
+                    response = client.get(urlsplit(route.request.url).path)
+                    try:
+                        await route.fulfill(status=response.status_code, content_type=response.content_type,
+                                            body=response.get_data())
+                    finally:
+                        response.close()
+
+                async with async_playwright() as playwright:
+                    browser = await playwright.chromium.launch(headless=True)
+                    page = await browser.new_page()
+                    await page.route("http://catalog.test/**", serve_fixture)
+                    await page.goto("http://catalog.test/")
+                    lists = page.locator(".catalog-products")
+                    await expect(lists).to_have_count(2)
+                    await expect(page.locator(".catalog-products[open]")).to_have_count(0)
+                    search = page.get_by_role("searchbox", name="搜索产品")
+                    await search.fill("WINDOWS ２０２２")
+                    await expect(page.locator(".catalog-products li:visible")).to_have_text(["Windows Server 2022"])
+                    await expect(page.locator("[data-catalog-account]:visible")).to_have_count(1)
+                    await search.fill("not a product")
+                    await expect(page.get_by_text("暂无匹配的产品")).to_be_visible()
+                    await search.clear()
+                    await expect(page.locator("[data-catalog-account]:visible")).to_have_count(2)
+                    await expect(page.locator(".catalog-products[open]")).to_have_count(0)
+                    await browser.close()
 
 
 class TelegramChangeTest(unittest.TestCase):
@@ -141,7 +232,7 @@ class TelegramChangeTest(unittest.TestCase):
         self.assertIn("软件目录未加载", message)
         self.assertNotIn("private", message)
 
-    def test_round_error_alerts_only_accounts_without_a_scan_result(self):
+    def test_failed_slot_alerts_only_the_account_in_that_slot(self):
         first, second = "first@example.com", "second@example.com"
         with TemporaryDirectory() as directory:
             directory = Path(directory)
@@ -149,24 +240,23 @@ class TelegramChangeTest(unittest.TestCase):
             service.save_settings(accounts={address: {"email": address, "type": "server-only", "enabled": True}
                                             for address in (first, second)}, telegram_token="fixture", telegram_chat="42")
 
-            async def partial_round(_, notifier, *, accounts, on_result):
-                on_result({"email": first, "label": "", "ok": True, "error": "", "diff": {}})
-                raise RuntimeError("private detail")
-
             with patch.object(server.mcfg, "STATE_DIR", directory / "state"):
                 for address in (first, second):
                     server.write_json(snapshot_store.state_path(address), {})
-                with patch.object(monitor, "run_round", side_effect=partial_round), \
-                        patch.object(service.wake_scan, "wait", side_effect=StopIteration):
+                with patch.object(monitor, "run_round", side_effect=RuntimeError("private detail")) as scan, \
+                        patch.object(monitor, "write_report"), \
+                        patch.object(service.wake_scan, "wait", side_effect=StopIteration) as wait:
                     with self.assertRaises(StopIteration):
                         service.scan_forever()
 
-            self.assertTrue(service.status[first]["ok"])
-            self.assertFalse(service.status[second]["ok"])
+            self.assertEqual([account["email"] for account in scan.call_args.kwargs["accounts"]], [first])
+            self.assertGreater(wait.call_args.args[0], 890)
+            self.assertFalse(service.status[first]["ok"])
+            self.assertNotIn(second, service.status)
             message_file, = (directory / "outbox").glob("*.json")
             message = server.read_json(message_file, {})["text"]
-            self.assertIn(second, message)
-            self.assertNotIn(first, message)
+            self.assertIn(first, message)
+            self.assertNotIn(second, message)
 
     def test_same_total_replacement_queues_and_dispatches(self):
         previous = {"products": [{"name": "Old product"}]}

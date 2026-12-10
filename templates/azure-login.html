@@ -31,7 +31,7 @@
         <label>Microsoft 一次性验证码<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,8}" maxlength="8" required></label>
         <div class="align-end"><button>提交验证码</button></div>
       </form>
-      {% elif stage == 'ready' %}<p>登录成功。已保存这个账号的独立会话，启用的账号会自动开始扫描。</p>
+      {% elif stage == 'ready' %}<p>登录成功。已保存这个账号的独立会话，启用的账号会自动加入扫描队列。</p>
       {% elif stage == 'failed' %}<p class="error" role="alert">{{ errors[email] }}</p>
       {% endif %}
     </article>
