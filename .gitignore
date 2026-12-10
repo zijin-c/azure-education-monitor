@@ -29,3 +29,4 @@
 !templates/*.css
 !tests/
 !tests/test_azure_enrollment.py
+!tests/test_monitor_service.py

@@ -35,6 +35,15 @@
       {% if account.status and not account.status.ok %}<p class="error" role="status">{{ account.status.error }}</p>{% endif %}
       {% if account.snapshot %}<details><summary>查看产品名称</summary><ul class="products">{% for item in account.snapshot.products %}<li>{{ item.name }}</li>{% endfor %}</ul></details>{% endif %}
       <details><summary>编辑账号或更新会话</summary>{{ account_form(account) }}</details>
+      <details>
+        <summary>删除账号</summary>
+        <p class="muted">删除后，这个账号会从前台移除，服务器也会清除它的登录会话。历史快照和报告保留。</p>
+        <form class="test-form" method="post" action="{{ url_for('delete_account') }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="email" value="{{ account.email }}">
+          <button class="danger" type="submit">确认删除此账号</button>
+        </form>
+      </details>
     </article>
     {% else %}<p class="muted empty">暂无账号</p>{% endfor %}
   </section>

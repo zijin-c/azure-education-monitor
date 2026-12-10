@@ -322,13 +322,15 @@ async def run_round(args, notifier, *, accounts=None, on_result=None) -> list[di
             for idx, account in enumerate(accounts, 1):
                 _say(f"\n  ━━━ [{idx}/{len(accounts)}] {account['email']} ━━━")
                 own_browser = None
+                account_proxy = account.get("proxy")
                 try:
                     if cdp_browser is not None:
                         browser = cdp_browser
-                    elif getattr(args, "isolate_browser", False) or (account.get("proxy") and account["proxy"] != (args.proxy or "")):
-                        browser, proxy = await _launch_browser(pw, args, account["proxy"])
-                        own_browser = browser
-                        _say(f"  🌐 该账号独立代理: {(proxy or {}).get('server', account['proxy'])}")
+                    elif getattr(args, "isolate_browser", False) or (account_proxy and account_proxy != args.proxy):
+                        own_browser, proxy = await _launch_browser(pw, args, account_proxy)
+                        browser = own_browser
+                        if proxy:
+                            _say(f"  🌐 该账号独立代理: {proxy['server']}")
                     else:
                         if shared["browser"] is None:
                             shared["browser"], proxy = await _launch_browser(pw, args)
@@ -336,29 +338,29 @@ async def run_round(args, notifier, *, accounts=None, on_result=None) -> list[di
                                 _say(f"  🌐 共享代理: {proxy['server']}")
                         browser = shared["browser"]
 
-                    try:
-                        res = await asyncio.wait_for(
-                            run_account(browser, account, args, notifier),
-                            timeout=float(args.account_timeout),
-                        )
-                    except asyncio.TimeoutError:
-                        res = {"email": account["email"], "label": account.get("label", ""),
-                               "ok": False, "error": f"单账号超时（>{args.account_timeout}s）",
-                               "snapshot": None, "diff": None, "sent": []}
-                        _say(f"  ⏱️  {account['email']} 超时 [{args.account_timeout}s]")
-                    except Exception as exc:
-                        res = {"email": account["email"], "label": account.get("label", ""),
-                               "ok": False, "error": f"无法打开账号会话（{type(exc).__name__}）",
-                               "snapshot": None, "diff": None, "sent": []}
-                    results.append(res)
-                    if on_result is not None:
-                        on_result(res)
+                    res = await asyncio.wait_for(
+                        run_account(browser, account, args, notifier),
+                        timeout=float(args.account_timeout),
+                    )
+                except asyncio.TimeoutError:
+                    res = {"email": account["email"], "label": account.get("label", ""),
+                           "ok": False, "error": f"单账号超时（>{args.account_timeout}s）",
+                           "snapshot": None, "diff": None, "sent": []}
+                    _say(f"  ⏱️  {account['email']} 超时 [{args.account_timeout}s]")
+                except Exception as exc:
+                    res = {"email": account["email"], "label": account.get("label", ""),
+                           "ok": False, "error": f"无法打开账号会话（{type(exc).__name__}）",
+                           "snapshot": None, "diff": None, "sent": []}
                 finally:
                     if own_browser is not None and not args.keep_open:
                         try:
                             await own_browser.close()
                         except Exception:
                             pass
+
+                results.append(res)
+                if on_result is not None:
+                    on_result(res)
 
                 if idx < len(accounts):
                     await asyncio.sleep(random.uniform(2.0, 4.0))

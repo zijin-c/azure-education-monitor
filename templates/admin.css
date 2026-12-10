@@ -33,6 +33,7 @@ button:disabled { opacity: .6; cursor: default; }
 .checkbox { display: flex; align-items: center; gap: .4rem; }
 .align-end { align-self: end; }
 .test-form { margin-top: .75rem; }
+.danger { background: #a23026; border-color: #a23026; }
 .login-layout { min-height: 100vh; display: grid; place-items: center; padding: 1rem; }
 .login { width: min(100%, 390px); display: grid; gap: 1rem; padding: 1.5rem; }
 @media (max-width: 600px) { .form-grid { grid-template-columns: 1fr; } .products { columns: 1; } }

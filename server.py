@@ -84,6 +84,39 @@ class MonitorService:
         self.settings = settings
         self.wake_scan.set()
 
+    def remove_account(self, email):
+        with self.lock:
+            accounts = dict(self.settings["accounts"])
+            if email not in accounts:
+                return "该账号已从监测列表移除。"
+            if email in self.scanning or self.sign_ins.get(email, {}).get("stage") in {"starting", "verification", "code"}:
+                return "该账号正在登录或扫描，请在本次任务结束后删除。"
+
+            state = snapshot_store.state_path(email)
+            parked = None
+            try:
+                if state.exists():
+                    parked = state.with_name(f".removed-{secrets.token_hex(8)}")
+                    state.replace(parked)
+                del accounts[email]
+                self.save_settings(accounts=accounts)
+            except OSError:
+                if parked is not None and parked.exists():
+                    parked.replace(state)
+                LOG.exception("无法移除账号配置")
+                return "删除失败，请稍后重试。"
+
+            self.sign_ins.pop(email, None)
+            self.status.pop(email, None)
+            try:
+                if parked is not None:
+                    parked.unlink()
+                write_json(self.directory / "status.json", self.status)
+            except OSError:
+                LOG.exception("移除账号后的会话或状态清理失败")
+                return "账号已停止监测，清理本地会话或状态时出错。"
+            return "账号已删除，历史报告可供追溯。"
+
     def record_status(self, email, ok, error):
         with self.lock:
             self.status[email] = {"ok": ok, "error": error, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
@@ -438,6 +471,14 @@ def create_app(directory, *, background=False, service=None):
             choices = {email: job["can_choose"] for email, job in service.sign_ins.items()}
             errors = {email: job.get("error", "") for email, job in service.sign_ins.items()}
         return render_template("azure-login.html", stages=stages, numbers=numbers, choices=choices, errors=errors)
+
+    @app.post("/accounts/delete")
+    def delete_account():
+        email = request.form.get("email", "").strip().lower()
+        if not EMAIL.fullmatch(email):
+            abort(400)
+        flash(service.remove_account(email))
+        return redirect(url_for("index"))
 
     @app.post("/scan")
     def scan():
