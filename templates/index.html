@@ -33,7 +33,7 @@
       </div>
       <small class="muted">前台账号 {{ '%02d'|format(loop.index) }} · {{ '已启用' if account.enabled else '已停用' }} · {{ '已有会话' if account.has_session else '等待首次登录' }}</small>
       {% if account.login_stage %}<p><a href="{{ url_for('azure_login') }}">查看 Azure 登录进度</a></p>{% endif %}
-      {% if account.status and not account.status.ok %}<p class="error" role="status">{{ account.status.error }}</p>{% endif %}
+      {% if account.status and account.status.ok is sameas false %}<p class="error" role="status">{{ account.status.error }}</p>{% endif %}
       {% if account.snapshot %}<details><summary>查看产品名称</summary><ul class="products">{% for item in account.snapshot.products %}<li>{{ item.name }}</li>{% endfor %}</ul></details>{% endif %}
       <details><summary>编辑账号或更新会话</summary>{{ account_form(account) }}</details>
       <details>

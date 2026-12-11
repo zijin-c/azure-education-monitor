@@ -115,6 +115,26 @@ class AccountDeletionTest(unittest.TestCase):
 
 
 class AutomaticReloginTest(unittest.TestCase):
+    def test_expired_scan_triggers_relogin_and_keeps_the_failure_alert(self):
+        email = "fixture@example.com"
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+            service = server.MonitorService(directory)
+            token = service.credentials.encrypt("fixture-password")
+            account = {"email": email, "type": "server-only", "enabled": True, "relogin_password": token}
+            service.save_settings(accounts={email: account}, telegram_token="fixture", telegram_chat="42")
+            result = {"email": email, "ok": False, "error": "会话失效", "error_code": "session_expired"}
+            with patch.object(service, "eligible_accounts", return_value={email: account}), \
+                    patch.object(monitor, "run_round", new=AsyncMock(return_value=[result])), \
+                    patch.object(monitor, "write_report"), \
+                    patch.object(service, "start_sign_in", return_value=True) as login, \
+                    patch.object(service.wake_scan, "wait", side_effect=StopIteration):
+                with self.assertRaises(StopIteration):
+                    service.scan_forever()
+            login.assert_called_once_with(email, "fixture-password", automatic=True)
+            notice, = (directory / "outbox").glob("*.json")
+            self.assertIn("已发起自动重登", server.read_json(notice, {})["text"])
+
     def test_account_password_is_only_retained_when_opted_in(self):
         email = "fixture@example.com"
         password = "password-for-fixture"
