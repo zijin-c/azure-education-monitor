@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 from flask import Flask, abort, flash, redirect, render_template, request, send_from_directory, session, url_for
 from waitress import serve
+from cryptography.fernet import InvalidToken
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import monitor
@@ -25,9 +26,11 @@ import monitor_config as mcfg
 from modules import telegram
 from modules.scan_schedule import ScanSchedule
 from utils import snapshot_store
+from utils.credential_store import CredentialStore
 
 TYPES = {"server-only": "纯 Server", "with-components": "带单组件"}
 EMAIL = re.compile(r"[a-z0-9][a-z0-9_.+\-]{0,63}@[a-z0-9][a-z0-9.\-]{1,188}", re.IGNORECASE)
+ACTIVE_SIGN_IN = {"starting", "verification", "code"}
 LOG = logging.getLogger(__name__)
 SIGN_IN_ERRORS = {
     "open_login": "服务器未能打开微软登录页。请确认部署服务器可以访问 Azure 门户和微软登录站点。",
@@ -66,6 +69,7 @@ def write_json(path, value):
 class MonitorService:
     def __init__(self, directory):
         self.directory = directory
+        self.credentials = CredentialStore(directory)
         self.lock = Lock()
         self.wake_scan = Event()
         self.wake_notifications = Event()
@@ -89,7 +93,7 @@ class MonitorService:
             accounts = dict(self.settings["accounts"])
             if email not in accounts:
                 return "该账号已从监测列表移除。"
-            if email in self.scanning or self.sign_ins.get(email, {}).get("stage") in {"starting", "verification", "code"}:
+            if email in self.scanning or self.sign_ins.get(email, {}).get("stage") in ACTIVE_SIGN_IN:
                 return "该账号正在登录或扫描，请在本次任务结束后删除。"
 
             state = snapshot_store.state_path(email)
@@ -119,18 +123,39 @@ class MonitorService:
 
     def record_status(self, email, ok, error):
         with self.lock:
+            attempted = self.status.get(email, {}).get("relogin_attempted")
             self.status[email] = {"ok": ok, "error": error, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            if attempted and not ok:
+                self.status[email]["relogin_attempted"] = True
             try:
                 write_json(self.directory / "status.json", self.status)
             except OSError:
                 LOG.warning("无法保存扫描状态")
 
-    def start_sign_in(self, email, password):
+    def try_relogin(self, email):
+        with self.lock:
+            account = self.settings["accounts"].get(email, {})
+            status = self.status[email]
+            token = account.get("relogin_password")
+            if (not account.get("enabled") or not token or status.get("relogin_attempted")
+                    or self.sign_ins.get(email, {}).get("stage") in ACTIVE_SIGN_IN):
+                return False
+            status["relogin_attempted"] = True
+            try:
+                write_json(self.directory / "status.json", self.status)
+                password = self.credentials.decrypt(token)
+            except (OSError, ValueError, InvalidToken):
+                status["error"] = "无法读取自动重登凭证，请在后台重新填写 Azure 密码。"
+                LOG.warning("无法读取自动重登凭证")
+                return False
+            return self.start_sign_in(email, password, automatic=True)
+
+    def start_sign_in(self, email, password, *, automatic=False):
         job = self.sign_ins.get(email)
-        if job and job["stage"] in {"starting", "verification", "code"}:
+        if job and job["stage"] in ACTIVE_SIGN_IN:
             return False
         self.sign_ins[email] = {"stage": "starting", "code": None, "number": None,
-                                "can_choose": False, "choose_code": False, "error": ""}
+                                "can_choose": False, "choose_code": False, "error": "", "automatic": automatic}
         Thread(target=self.complete_sign_in, args=(email, password), daemon=True,
                name="azure-first-login").start()
         return True
@@ -164,6 +189,9 @@ class MonitorService:
                         job = self.sign_ins[email]
                         job.update(stage="ready", code=None, number=None, can_choose=False, choose_code=False)
                         self.status.pop(email, None)
+                        if job["automatic"]:
+                            self.status[email] = {"relogin_attempted": True}
+                            self.schedule.last_finished = time.monotonic()
                         write_json(self.directory / "status.json", self.status)
                         if self.settings["accounts"][email]["enabled"]:
                             self.schedule.prioritize(email)
@@ -173,10 +201,13 @@ class MonitorService:
         except Exception as error:
             reason = getattr(error, "reason", "")
             message = SIGN_IN_ERRORS.get(reason, "未能启动浏览器或保存会话。请检查服务器日志后重试。")
-            LOG.warning("Azure 首次登录未完成（%s）", reason if reason in SIGN_IN_ERRORS else type(error).__name__)
+            LOG.warning("Azure 登录未完成（%s）", reason if reason in SIGN_IN_ERRORS else type(error).__name__)
             with self.lock:
-                self.sign_ins[email].update(stage="failed", code=None, number=None, can_choose=False,
-                                            choose_code=False, error=message)
+                job = self.sign_ins[email]
+                job.update(stage="failed", code=None, number=None, can_choose=False, choose_code=False, error=message)
+                if job["automatic"]:
+                    self.schedule.last_finished = time.monotonic()
+                self.wake_scan.set()
 
     def enqueue(self, messages):
         with self.lock:
@@ -209,7 +240,7 @@ class MonitorService:
     def eligible_accounts(self):
         return {account["email"]: account for account in self.settings["accounts"].values()
                 if account["enabled"] and snapshot_store.state_path(account["email"]).is_file()
-                and self.sign_ins.get(account["email"], {}).get("stage") not in {"starting", "verification", "code"}}
+                and self.sign_ins.get(account["email"], {}).get("stage") not in ACTIVE_SIGN_IN}
 
     def scan_forever(self):
         options = SimpleNamespace(cdp=None, headless=True, slow_mo=0, keep_open=False, proxy=None,
@@ -218,10 +249,13 @@ class MonitorService:
         while True:
             self.wake_scan.clear()
             with self.lock:
-                accounts = self.eligible_accounts()
-                now = time.monotonic()
-                self.schedule.sync(accounts)
-                email, delay = self.schedule.next_scan(now, self.settings["interval_minutes"] * 60)
+                if any(job["automatic"] and job["stage"] in ACTIVE_SIGN_IN for job in self.sign_ins.values()):
+                    email, delay = None, None
+                else:
+                    accounts = self.eligible_accounts()
+                    now = time.monotonic()
+                    self.schedule.sync(accounts)
+                    email, delay = self.schedule.next_scan(now, self.settings["interval_minutes"] * 60)
                 if email is not None and delay == 0:
                     account = accounts[email]
                     self.schedule.start(email, now)
@@ -239,6 +273,8 @@ class MonitorService:
                     result = {"email": email, "label": account.get("label"), "ok": False,
                               "error": f"扫描流程异常（{type(error).__name__}）"}
                 self.record_status(email, result["ok"], result["error"])
+                if result.get("error_code") == "session_expired" and self.try_relogin(email):
+                    result["error"] += " 已发起自动重登，若微软要求验证，请在后台完成。"
                 try:
                     self.enqueue(telegram.scan_messages(result, TYPES[account["type"]]))
                 except OSError:
@@ -288,7 +324,7 @@ def create_public_app(service):
             has_session = snapshot_store.state_path(email).is_file()
             if not account["enabled"]:
                 state = "已停用"
-            elif stages.get(email) in {"starting", "verification", "code"}:
+            elif stages.get(email) in ACTIVE_SIGN_IN:
                 state = "正在登录"
             elif attempt.get("ok") is False or (not has_session and stages.get(email) == "failed"):
                 state = "需要管理员处理"
@@ -439,18 +475,32 @@ def create_app(directory, *, background=False, service=None):
                    for other in service.settings["accounts"]):
                 flash("该邮箱与现有账号的会话文件名冲突。")
                 return redirect(url_for("index"))
+            if (state or password) and service.sign_ins.get(email, {}).get("stage") in ACTIVE_SIGN_IN:
+                flash("这个账号正在登录，请等登录结束后再更新。")
+                return redirect(url_for("azure_login"))
+            token = None
+            if "auto_relogin" in request.form:
+                token = service.settings["accounts"].get(email, {}).get("relogin_password")
+                if password:
+                    try:
+                        token = service.credentials.encrypt(password)
+                    except (OSError, ValueError):
+                        flash("无法保存自动重登凭证，请检查服务器配置。")
+                        return redirect(url_for("index"))
+                if not token:
+                    flash("开启自动重登时，请输入一次 Azure 密码。")
+                    return redirect(url_for("index"))
             if state and email in service.scanning:
                 flash("当前扫描正在使用登录会话。请等本轮结束后重新导入。")
                 return redirect(url_for("index"))
             if state:
-                if service.sign_ins.get(email, {}).get("stage") in {"starting", "verification", "code"}:
-                    flash("这个账号正在登录，请等登录结束后再导入会话。")
-                    return redirect(url_for("azure_login"))
                 write_json(snapshot_store.state_path(email), state)
                 service.sign_ins.pop(email, None)
                 service.status.pop(email, None)
                 write_json(service.directory / "status.json", service.status)
             entry = {"email": email, "label": label, "type": kind, "enabled": "enabled" in request.form}
+            if token:
+                entry["relogin_password"] = token
             service.save_settings(accounts={**service.settings["accounts"], email: entry})
             if entry["enabled"] and state:
                 service.schedule.prioritize(email)

@@ -76,7 +76,7 @@ async def sign_in(portal_url, email, password, set_stage, take_code, wants_code=
                             if "Execution context was destroyed" not in str(exc):
                                 raise
                         else:
-                            return await context.storage_state()
+                            return await context.storage_state(indexed_db=True)
                     elif current.hostname in LOGIN_HOSTS:
                         user_field = page.locator(EMAIL_FIELD).first
                         password_field = page.locator(PASSWORD_FIELD).first

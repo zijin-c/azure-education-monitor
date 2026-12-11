@@ -3,12 +3,24 @@
 import asyncio
 from collections import Counter
 import re
+from urllib.parse import urlsplit
 
 import monitor_config as mcfg
 
 
 class InventoryError(RuntimeError):
     """The catalog is unavailable, incomplete, or linked to a different account."""
+
+
+class SessionExpired(InventoryError):
+    """Azure redirected the catalog browser back to Microsoft sign-in."""
+
+
+def is_login_page(page):
+    url = urlsplit(page.url)
+    return url.scheme == "https" and url.hostname in {
+        "login.microsoftonline.com", "login.microsoft.com", "login.live.com", "mysignins.microsoft.com",
+    }
 
 
 async def dump_dom(page, path):
@@ -87,7 +99,15 @@ async def collect_products(page, *, timeout: float = 30) -> list[dict]:
     previous = None
     partial = None
     accumulated = {}
+    login_since = None
     while True:
+        if is_login_page(page):
+            now = loop.time()
+            if login_since is not None and now - login_since >= 5:
+                raise SessionExpired
+            login_since = now if login_since is None else login_since
+        else:
+            login_since = None
         complete = []
         incomplete = []
         last_count = 0

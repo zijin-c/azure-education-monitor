@@ -51,22 +51,6 @@ def _say(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", file=_LOG_STREAM, flush=True)
 
 
-_LOGIN_HOSTS = (
-    "login.microsoftonline.com",
-    "login.microsoft.com",
-    "login.live.com",
-    "mysignins.microsoft.com",
-)
-
-
-def _on_login_page(page) -> bool:
-    try:
-        host = (urlparse(page.url).hostname or "").lower()
-    except Exception:
-        return False
-    return host in _LOGIN_HOSTS
-
-
 def _proxy_config(raw: str | None):
     """代理串 → Playwright launch(proxy=...) 结构。"""
     if not raw:
@@ -216,7 +200,7 @@ async def run_account(browser, account: dict, args, notifier) -> dict:
 
         if not args.cdp:
             try:
-                snapshot_store.save_state(email, await ctx.storage_state())
+                snapshot_store.save_state(email, await ctx.storage_state(indexed_db=True))
             except Exception:
                 _say("  ⚠️  无法刷新本地登录会话")
 
@@ -264,8 +248,9 @@ async def run_account(browser, account: dict, args, notifier) -> dict:
         result.update({"ok": True, "snapshot": snapshot, "diff": diff})
 
     except Exception as e:
-        if _on_login_page(page):
-            err = "Azure 登录会话已失效，请由管理员重新导入。"
+        if isinstance(e, catalog_reader.SessionExpired) or catalog_reader.is_login_page(page):
+            err = "Azure 登录会话已失效。"
+            result["error_code"] = "session_expired"
         else:
             err = f"{type(e).__name__}: {e}"
         result["error"] = err

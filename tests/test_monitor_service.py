@@ -114,6 +114,47 @@ class AccountDeletionTest(unittest.TestCase):
                 self.assertNotIn("账号 01".encode(), public.get("/").data)
 
 
+class AutomaticReloginTest(unittest.TestCase):
+    def test_account_password_is_only_retained_when_opted_in(self):
+        email = "fixture@example.com"
+        password = "password-for-fixture"
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+            service = server.MonitorService(directory)
+            server.write_json(directory / "admin.json", {"secret": "fixture", "username": "admin"})
+            admin = server.create_app(directory, service=service).test_client()
+            with admin.session_transaction() as session:
+                session.update(administrator=True, csrf="fixture-token")
+            form = {"email": email, "type": "server-only", "csrf": "fixture-token", "enabled": "on"}
+            with patch.object(service, "start_sign_in", return_value=True):
+                admin.post("/accounts", data={**form, "azure_password": password})
+                self.assertNotIn("relogin_password", service.settings["accounts"][email])
+                admin.post("/accounts", data={**form, "azure_password": password, "auto_relogin": "on"})
+            token = service.settings["accounts"][email]["relogin_password"]
+            self.assertNotIn(password, (directory / "settings.json").read_text())
+            self.assertEqual(service.credentials.decrypt(token), password)
+            admin.post("/accounts", data=form)
+            self.assertNotIn("relogin_password", service.settings["accounts"][email])
+
+    def test_relogin_attempt_stays_paused_until_a_successful_scan(self):
+        email = "fixture@example.com"
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+            service = server.MonitorService(directory)
+            token = service.credentials.encrypt("fixture-password")
+            service.save_settings(accounts={email: {"enabled": True, "relogin_password": token}})
+            service.record_status(email, False, "session expired")
+            with patch.object(service, "start_sign_in", return_value=True) as login:
+                self.assertTrue(service.try_relogin(email))
+                service.record_status(email, False, "still expired")
+                self.assertFalse(service.try_relogin(email))
+                self.assertTrue(server.MonitorService(directory).status[email]["relogin_attempted"])
+                login.assert_called_once_with(email, "fixture-password", automatic=True)
+                service.record_status(email, True, "")
+                service.record_status(email, False, "session expired again")
+                self.assertTrue(service.try_relogin(email))
+
+
 class PublicCatalogTest(unittest.TestCase):
     def test_anonymous_page_shows_the_last_catalog_with_product_names_only(self):
         email = "fixture@example.com"

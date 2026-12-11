@@ -23,6 +23,7 @@
 !modules/telegram.py
 !utils/
 !utils/__init__.py
+!utils/credential_store.py
 !utils/snapshot_store.py
 !utils/task_scope.py
 !templates/
