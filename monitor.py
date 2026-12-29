@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import AsyncExitStack
 import json
 import os
 import random
@@ -125,10 +126,77 @@ def load_accounts(args) -> list[dict]:
 # ══════════════════════════════════════════════════════════════
 # 单账号盘点
 # ══════════════════════════════════════════════════════════════
-async def run_account(browser, account: dict, args, notifier) -> dict:
+async def _read_portal(browser, email, account_type, args, cache):
+    import config as _cfg
+    from modules import catalog_api, catalog_reader
+
+    state_file = None
+    if args.cdp:
+        ctx = browser.contexts[0] if browser.contexts else await browser.new_context()
+    else:
+        state_file = snapshot_store.state_path(email)
+        if not state_file.is_file():
+            raise catalog_reader.InventoryError("请由管理员导入 Azure 登录会话。")
+        ctx = await browser.new_context(
+            viewport={"width": 1920, "height": 1080}, locale="en-US",
+            timezone_id="America/New_York", storage_state=str(state_file),
+        )
+    page = None
+    try:
+        page = ctx.pages[0] if args.cdp and ctx.pages else await ctx.new_page()
+        page.set_default_timeout(int(getattr(_cfg, "ELEMENT_TIMEOUT", 25000)))
+        responses = []
+        if cache is not None:
+            def record_catalog(response):
+                if response.url == catalog_api.BATCH_URL:
+                    responses.append(response)
+            page.on("response", record_catalog)
+
+        _say("  🌐 打开 Azure Education → Software ...")
+        await page.goto(_cfg.AZURE_EDU_SOFTWARE_URL, wait_until="domcontentloaded",
+                        timeout=_cfg.PAGE_LOAD_TIMEOUT)
+        _say("  📋 读取产品目录 ...")
+        try:
+            products = await catalog_reader.collect_products(page, timeout=args.ready_timeout)
+        finally:
+            if args.dump_dom:
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                out = mcfg.DOM_DUMP_DIR / f"{stamp}_{snapshot_store.account_key(email)}.html"
+                try:
+                    await catalog_reader.dump_dom(page, out)
+                    _say(f"  🧾 DOM 已存: {out}")
+                except Exception:
+                    _say("  ⚠️  DOM 保存失败")
+        await catalog_reader.verify_account(page, email)
+
+        if not args.cdp:
+            try:
+                snapshot_store.save_state(email, await ctx.storage_state(indexed_db=True))
+            except Exception:
+                _say("  ⚠️  无法刷新本地登录会话")
+        if cache is not None:
+            session = await catalog_api.verify_response(
+                responses, products, account_type, catalog_api.state_version(state_file),
+            )
+            if session is not None:
+                cache[email] = session
+        return products
+    except Exception:
+        if page is not None and catalog_reader.is_login_page(page):
+            raise catalog_reader.SessionExpired from None
+        raise
+    finally:
+        if not args.cdp:
+            try:
+                await ctx.close()
+            except Exception:
+                pass
+
+
+async def run_account(browser, account: dict, args, notifier, *, open_browser=None) -> dict:
     """跑一个账号的完整流程，返回结果字典。"""
     import config as _cfg
-    from modules import catalog_reader
+    from modules import catalog_api, catalog_reader
     from modules.inventory_diff import (
         diff_snapshots,
         format_console,
@@ -145,51 +213,26 @@ async def run_account(browser, account: dict, args, notifier) -> dict:
     _say("")
     _say(f"  ┌─ 账号 {email}" + (f"（{label}）" if label else ""))
 
-    if args.cdp:
-        ctx = browser.contexts[0] if browser.contexts else await browser.new_context()
-        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-    else:
-        ctx_kwargs = {
-            "viewport": {"width": 1920, "height": 1080},
-            "locale": "en-US",
-            "timezone_id": "America/New_York",
-        }
-        state_file = snapshot_store.state_path(email)
-        if state_file.is_file():
-            ctx_kwargs["storage_state"] = str(state_file)
-        else:
-            return {**result, "error": "请由管理员导入 Azure 登录会话。"}
-        ctx = await browser.new_context(**ctx_kwargs)
-        page = await ctx.new_page()
-
-    page.set_default_timeout(int(getattr(_cfg, "ELEMENT_TIMEOUT", 25000)))
-
     try:
-        _say("  🌐 打开 Azure Education → Software ...")
-        await page.goto(_cfg.AZURE_EDU_SOFTWARE_URL, wait_until="domcontentloaded",
-                        timeout=_cfg.PAGE_LOAD_TIMEOUT)
-
-        _say("  📋 读取产品目录 ...")
-        try:
-            products = await catalog_reader.collect_products(page, timeout=args.ready_timeout)
-        finally:
-            if args.dump_dom:
-                stamp = time.strftime("%Y%m%d_%H%M%S")
-                out = mcfg.DOM_DUMP_DIR / f"{stamp}_{snapshot_store.account_key(email)}.html"
-                try:
-                    await catalog_reader.dump_dom(page, out)
-                    _say(f"  🧾 DOM 已存: {out}")
-                except Exception as e:
-                    _say(f"  ⚠️  DOM 保存失败: {e}")
-
-        await catalog_reader.verify_account(page, email)
+        account_type = account.get("type") or "auto"
+        cache = getattr(args, "catalog_cache", None) if open_browser is not None else None
+        products = None
+        if cache is not None:
+            version = catalog_api.state_version(snapshot_store.state_path(email))
+            products = await catalog_api.read_cached(cache, email, account_type, version)
+        if products is None:
+            if open_browser is not None:
+                browser = await open_browser()
+            products = await _read_portal(browser, email, account_type, args, cache)
+        else:
+            _say("  📋 已通过 Azure 目录接口核对清单。")
         summary = catalog_reader.summarize_products(products)
         now = time.localtime()
         snapshot = {
             "schema": mcfg.SNAPSHOT_SCHEMA,
             "account": email,
             "label": label,
-            "account_type_declared": account.get("type") or "auto",
+            "account_type_declared": account_type,
             "captured_at": time.strftime("%Y-%m-%d %H:%M:%S", now),
             "captured_at_compact": time.strftime("%Y%m%d_%H%M%S", now),
             "source_url": _cfg.AZURE_EDU_SOFTWARE_URL,
@@ -197,12 +240,6 @@ async def run_account(browser, account: dict, args, notifier) -> dict:
             "summary": summary,
             "elapsed_sec": round(time.time() - started, 1),
         }
-
-        if not args.cdp:
-            try:
-                snapshot_store.save_state(email, await ctx.storage_state(indexed_db=True))
-            except Exception:
-                _say("  ⚠️  无法刷新本地登录会话")
 
         prev = snapshot_store.load_latest(email)
         legacy_baseline = prev is not None and prev.get("schema", 0) < mcfg.SNAPSHOT_SCHEMA
@@ -248,20 +285,14 @@ async def run_account(browser, account: dict, args, notifier) -> dict:
         result.update({"ok": True, "snapshot": snapshot, "diff": diff})
 
     except Exception as e:
-        if isinstance(e, catalog_reader.SessionExpired) or catalog_reader.is_login_page(page):
+        if isinstance(e, catalog_reader.SessionExpired):
             err = "Azure 登录会话已失效。"
             result["error_code"] = "session_expired"
         else:
             err = f"{type(e).__name__}: {e}"
         result["error"] = err
         _say(f"  ❌ 失败: {err}")
-    finally:
-        if not args.cdp:
-            try:
-                await ctx.close()
-            except Exception:
-                pass
-        _say(f"  └─ 用时 {time.time() - started:.1f}s")
+    _say(f"  └─ 用时 {time.time() - started:.1f}s")
     return result
 
 
@@ -296,9 +327,18 @@ async def run_round(args, notifier, *, accounts=None, on_result=None) -> list[di
         raise SystemExit("--cdp 只适合单账号（会共用同一个浏览器会话），请逐个跑")
 
     results: list[dict] = []
-    async with async_playwright() as pw:
+    async with AsyncExitStack() as stack:
+        pw = None
+
+        async def runtime():
+            nonlocal pw
+            if pw is None:
+                pw = await stack.enter_async_context(async_playwright())
+            return pw
+
         cdp_browser = None
         if args.cdp:
+            pw = await runtime()
             cdp_browser = await pw.chromium.connect_over_cdp(args.cdp)
             _say(f"  🔗 已接管浏览器: {args.cdp}")
 
@@ -309,25 +349,34 @@ async def run_round(args, notifier, *, accounts=None, on_result=None) -> list[di
                 _say(f"\n  ━━━ [{idx}/{len(accounts)}] {account['email']} ━━━")
                 own_browser = None
                 account_proxy = account.get("proxy")
-                try:
+                use_cache = (
+                    getattr(args, "catalog_cache", None) is not None
+                    and not (args.cdp or account_proxy or args.proxy or args.dump_dom)
+                )
+
+                async def open_browser():
+                    nonlocal own_browser
                     if cdp_browser is not None:
-                        browser = cdp_browser
-                    elif getattr(args, "isolate_browser", False) or (account_proxy and account_proxy != args.proxy):
-                        own_browser, proxy = await _launch_browser(pw, args, account_proxy)
-                        browser = own_browser
+                        return cdp_browser
+                    instance = await runtime()
+                    if getattr(args, "isolate_browser", False) or (account_proxy and account_proxy != args.proxy):
+                        own_browser, proxy = await _launch_browser(instance, args, account_proxy)
                         if proxy:
                             _say(f"  🌐 该账号独立代理: {proxy['server']}")
-                    else:
-                        if shared["browser"] is None:
-                            shared["browser"], proxy = await _launch_browser(pw, args)
-                            if proxy:
-                                _say(f"  🌐 共享代理: {proxy['server']}")
-                        browser = shared["browser"]
+                        return own_browser
+                    if shared["browser"] is None:
+                        shared["browser"], proxy = await _launch_browser(instance, args)
+                        if proxy:
+                            _say(f"  🌐 共享代理: {proxy['server']}")
+                    return shared["browser"]
 
-                    res = await asyncio.wait_for(
-                        run_account(browser, account, args, notifier),
-                        timeout=float(args.account_timeout),
-                    )
+                try:
+                    if use_cache:
+                        scan = run_account(None, account, args, notifier, open_browser=open_browser)
+                    else:
+                        browser = await open_browser()
+                        scan = run_account(browser, account, args, notifier)
+                    res = await asyncio.wait_for(scan, timeout=float(args.account_timeout))
                 except asyncio.TimeoutError:
                     res = {"email": account["email"], "label": account.get("label", ""),
                            "ok": False, "error": f"单账号超时（>{args.account_timeout}s）",

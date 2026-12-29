@@ -245,7 +245,8 @@ class MonitorService:
     def scan_forever(self):
         options = SimpleNamespace(cdp=None, headless=True, slow_mo=0, keep_open=False, proxy=None,
                                   ready_timeout=90, dump_dom=False, account_timeout=180,
-                                  no_notify=True, notify_first_run=False, verbose_table=False, isolate_browser=True)
+                                  no_notify=True, notify_first_run=False, verbose_table=False, isolate_browser=True,
+                                  catalog_cache={})
         while True:
             self.wake_scan.clear()
             with self.lock:
@@ -253,6 +254,8 @@ class MonitorService:
                     email, delay = None, None
                 else:
                     accounts = self.eligible_accounts()
+                    for cached_email in options.catalog_cache.keys() - accounts.keys():
+                        del options.catalog_cache[cached_email]
                     now = time.monotonic()
                     self.schedule.sync(accounts)
                     email, delay = self.schedule.next_scan(now, self.settings["interval_minutes"] * 60)

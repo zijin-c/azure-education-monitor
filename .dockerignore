@@ -7,6 +7,7 @@
 !modules/
 !modules/__init__.py
 !modules/azure_enrollment.py
+!modules/catalog_api.py
 !modules/catalog_reader.py
 !modules/inventory_diff.py
 !modules/notifier.py
